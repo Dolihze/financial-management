@@ -9,7 +9,7 @@ import ProjectBreadcrumb from '@/components/ProjectBreadcrumb.vue';
 import FormulaDialog from '@/components/FormulaDialog.vue';
 import ProjectEditDialog from '@/components/ProjectEditDialog.vue';
 import { errorMessage, formatMoney } from '@/utils/format';
-import { calcFromContractPrice, loadRates, type FormulaRates } from '@/utils/projectFormula';
+import { calcFromContractPrice, loadRates, usesSubcontractFields, type FormulaRates } from '@/utils/projectFormula';
 import { useProjectRoutes } from '@/utils/projectRoutes';
 
 /**
@@ -21,6 +21,8 @@ import { useProjectRoutes } from '@/utils/projectRoutes';
 const router = useRouter();
 const route = useRoute();
 const { sealed, area, names, rootLabel, areaCrumb, withArea } = useProjectRoutes();
+/** 安徽铁通不使用 企信支付下家 / 陈沛 / 企信利润（及对应的 支付下家 / 支付陈沛 标记）：表格列、统计、批量计算里都隐藏 */
+const showFull = computed(() => usesSubcontractFields(area.value));
 const batchId = computed(() => route.params.batchId as string);
 const contractId = computed(() => route.params.contractId as string);
 const batch = ref<Batch | null>(null);
@@ -148,9 +150,13 @@ const totals = computed(() => {
 const summaryItems = computed(() => [
   { label: '合同价', value: totals.value.contractPrice, color: 'green' },
   { label: '企信实收', value: totals.value.qxReceived, color: 'green' },
-  { label: '企信支付下家', value: totals.value.qxSubcontractFee, color: 'red' },
-  { label: '陈沛', value: totals.value.chenPei, color: 'red' },
-  { label: '企信利润', value: totals.value.qxProfit, color: 'green' }
+  ...(showFull.value
+    ? [
+        { label: '企信支付下家', value: totals.value.qxSubcontractFee, color: 'red' },
+        { label: '陈沛', value: totals.value.chenPei, color: 'red' },
+        { label: '企信利润', value: totals.value.qxProfit, color: 'green' }
+      ]
+    : [])
 ]);
 
 // ---------- 批量计算：勾选项目，按合同价和公式重算 企信实收 / 企信支付下家 / 陈沛 / 企信利润 ----------
@@ -160,22 +166,25 @@ const formulaVisible = ref(false);
 const checked = ref<Project[]>([]); // 勾选的项目（跨分页保留，靠 row-key + reserve-selection）
 
 type AmountField = 'qxReceived' | 'qxSubcontractFee' | 'chenPei' | 'qxProfit';
-const AMOUNT_FIELDS: Array<{ key: AmountField; label: string; posted?: 'qx_received' | 'paid_subcontractor' | 'paid_chen_pei' }> = [
+const ALL_AMOUNT_FIELDS: Array<{ key: AmountField; label: string; posted?: 'qx_received' | 'paid_subcontractor' | 'paid_chen_pei' }> = [
   { key: 'qxReceived', label: '企信实收', posted: 'qx_received' },
   { key: 'qxSubcontractFee', label: '企信支付下家', posted: 'paid_subcontractor' },
   { key: 'chenPei', label: '陈沛', posted: 'paid_chen_pei' },
   { key: 'qxProfit', label: '企信利润' }
 ];
+/** 当前区域参与批量计算对比的字段：安徽铁通只有企信实收 */
+const AMOUNT_FIELDS = computed(() => (showFull.value ? ALL_AMOUNT_FIELDS : ALL_AMOUNT_FIELDS.slice(0, 1)));
 
 const recalc = reactive({ visible: false, saving: false });
 /** 预览行：每个勾选项目按当前公式算出的新金额，以及相对旧金额有变化的字段 */
 const recalcRows = computed(() =>
   checked.value.map((p) => {
-    const r = calcFromContractPrice(p.contractPrice, rates.value);
-    const next: Record<AmountField, number> = {
-      qxReceived: r.qxReceived, qxSubcontractFee: r.qxSubcontractFee, chenPei: r.chenPei, qxProfit: r.qxProfit
-    };
-    const changes = AMOUNT_FIELDS.filter((f) => next[f.key] !== p[f.key]).map((f) => ({
+    const r = calcFromContractPrice(p.contractPrice, rates.value, area.value);
+    // 安徽铁通只重算企信实收；不使用的三项沿用项目当前值（不改动，也不触碰可能已有的入账流水）
+    const next: Record<AmountField, number> = showFull.value
+      ? { qxReceived: r.qxReceived, qxSubcontractFee: r.qxSubcontractFee, chenPei: r.chenPei, qxProfit: r.qxProfit }
+      : { qxReceived: r.qxReceived, qxSubcontractFee: p.qxSubcontractFee, chenPei: p.chenPei, qxProfit: p.qxProfit };
+    const changes = AMOUNT_FIELDS.value.filter((f) => next[f.key] !== p[f.key]).map((f) => ({
       ...f,
       from: p[f.key],
       to: next[f.key],
@@ -344,21 +353,21 @@ onMounted(load);
       @selection-change="checked = $event"
     >
       <el-table-column v-if="!sealed" type="selection" width="50" :reserve-selection="true" />
-      <el-table-column prop="region" column-key="region" label="地市" width="96" :filters="regionFilters" :filter-method="() => true" filter-multiple />
-      <el-table-column prop="name" label="项目名称" min-width="200" class-name="name-cell" />
+      <el-table-column prop="region" column-key="region" label="地市" :width="showFull ? 96 : 110" :filters="regionFilters" :filter-method="() => true" filter-multiple />
+      <el-table-column prop="name" label="项目名称" :min-width="showFull ? 200 : 260" class-name="name-cell" />
       <el-table-column label="合同价" width="130">
         <template #default="{ row }">{{ formatMoney(row.contractPrice) }}</template>
       </el-table-column>
-      <el-table-column label="企信实收" width="124">
+      <el-table-column label="企信实收" :width="showFull ? 124 : 140">
         <template #default="{ row }">{{ formatMoney(row.qxReceived) }}</template>
       </el-table-column>
-      <el-table-column label="企信支付下家" width="148">
+      <el-table-column v-if="showFull" label="企信支付下家" width="148">
         <template #default="{ row }">{{ formatMoney(row.qxSubcontractFee) }}</template>
       </el-table-column>
-      <el-table-column label="陈沛" width="120">
+      <el-table-column v-if="showFull" label="陈沛" width="120">
         <template #default="{ row }">{{ formatMoney(row.chenPei) }}</template>
       </el-table-column>
-      <el-table-column label="企信利润" width="124">
+      <el-table-column v-if="showFull" label="企信利润" width="124">
         <template #default="{ row }">{{ formatMoney(row.qxProfit) }}</template>
       </el-table-column>
       <!-- 是否结算由合同字段决定：合同下的项目都是已结算项目 -->
@@ -368,18 +377,20 @@ onMounted(load);
           <el-icon v-else class="flag-no" title="否"><CloseBold /></el-icon>
         </template>
       </el-table-column>
-      <el-table-column column-key="paidSubcontractor" label="支付下家" width="130" :filters="yesNoFilters" :filter-method="() => true">
+      <el-table-column v-if="showFull" column-key="paidSubcontractor" label="支付下家" width="130" :filters="yesNoFilters" :filter-method="() => true">
         <template #default="{ row }">
           <el-icon v-if="row.paidSubcontractor" class="flag-yes" title="是"><Select /></el-icon>
           <el-icon v-else class="flag-no" title="否"><CloseBold /></el-icon>
         </template>
       </el-table-column>
-      <el-table-column column-key="paidChenPei" label="支付陈沛" width="130" :filters="yesNoFilters" :filter-method="() => true">
+      <el-table-column v-if="showFull" column-key="paidChenPei" label="支付陈沛" width="130" :filters="yesNoFilters" :filter-method="() => true">
         <template #default="{ row }">
           <el-icon v-if="row.paidChenPei" class="flag-yes" title="是"><Select /></el-icon>
           <el-icon v-else class="flag-no" title="否"><CloseBold /></el-icon>
         </template>
       </el-table-column>
+      <!-- 安徽铁通：没有支付下家 / 陈沛 / 利润，在企信收到钱之后展示备注 -->
+      <el-table-column v-if="!showFull" prop="note" label="备注" min-width="260" show-overflow-tooltip />
       <el-table-column v-if="!sealed" label="操作" width="140" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
@@ -402,7 +413,7 @@ onMounted(load);
 
     <ProjectEditDialog v-if="!sealed" v-model="edit.visible" :project-id="edit.projectId" @saved="load" />
 
-    <FormulaDialog v-if="!sealed" v-model="formulaVisible" :rates="rates" @update:rates="(r) => (rates = r)" />
+    <FormulaDialog v-if="!sealed" v-model="formulaVisible" :rates="rates" :area="area" @update:rates="(r) => (rates = r)" />
 
     <el-dialog
       v-if="!sealed"
@@ -417,7 +428,7 @@ onMounted(load);
     >
       <el-alert type="warning" show-icon :closable="false" style="margin-bottom: 12px">
         <template #title>
-          将按各项目的合同价和当前公式重算 企信实收、企信支付下家、陈沛、企信利润（合同价和「是/否」标记不变）。
+          {{ showFull ? '将按各项目的合同价和当前公式重算 企信实收、企信支付下家、陈沛、企信利润（合同价和「是/否」标记不变）。' : '将按各项目的合同价和当前公式重算 企信实收（合同价和「是/否」标记不变）。' }}
         </template>
         <template v-if="recalcStats.posted > 0">
           <b>会影响已入账的金额：</b>有 {{ recalcStats.posted }} 个已入账的金额会随之变化，确认后会同步修改记账流水里对应那笔的金额（账户余额随之变化），并在流水备注里留下修改记录。

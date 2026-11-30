@@ -283,16 +283,17 @@ onMounted(load);
         <template #default="{ row }">{{ row.regions.join('、') }}</template>
       </el-table-column>
       <el-table-column prop="projectCount" label="项目数" width="90" align="right" />
-      <el-table-column label="合同总价" width="190" align="right">
+      <el-table-column label="合同总价" :width="area === '安徽铁通' ? 160 : 190" align="right">
         <template #default="{ row }">{{ formatMoney(row.totalPrice) }}</template>
       </el-table-column>
-      <el-table-column label="企信实收" width="180" align="right">
+      <el-table-column label="企信实收" :width="area === '安徽铁通' ? 160 : 180" align="right">
         <template #default="{ row }">{{ formatMoney(row.qxReceived) }}</template>
       </el-table-column>
-      <el-table-column label="企信利润" width="180" align="right">
+      <!-- 安徽铁通不使用企信利润 -->
+      <el-table-column v-if="area !== '安徽铁通'" label="企信利润" width="180" align="right">
         <template #default="{ row }">{{ formatMoney(row.qxProfit) }}</template>
       </el-table-column>
-      <el-table-column prop="note" label="备注" min-width="180" show-overflow-tooltip />
+      <el-table-column prop="note" label="备注" :min-width="area === '安徽铁通' ? 260 : 180" show-overflow-tooltip />
       <el-table-column v-if="!sealed" label="操作" width="130" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>

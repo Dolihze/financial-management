@@ -12,7 +12,7 @@ import { api } from '@/api';
 import FormulaDialog from '@/components/FormulaDialog.vue';
 import YesNoRadio from '@/components/YesNoRadio.vue';
 import { errorMessage, formatMoney, fromCents, toCents, today } from '@/utils/format';
-import { calcFromContractPrice, loadRates, type FormulaRates } from '@/utils/projectFormula';
+import { calcFromContractPrice, loadRates, usesSubcontractFields, type FormulaRates } from '@/utils/projectFormula';
 
 /**
  * 编辑项目（弹窗）：原「项目详情」页的全部功能，搬进弹窗。
@@ -27,6 +27,8 @@ const loading = ref(false);
 const saving = ref(false);
 const project = ref<Project | null>(null);
 const formRef = ref<FormInstance>();
+/** 安徽铁通不使用 企信支付下家 / 陈沛 / 企信利润（及 支付下家 / 支付陈沛 标记）：界面隐藏，表单值保持不变所以保存不会改动它们 */
+const showFull = computed(() => (project.value ? usesSubcontractFields(project.value.area) : false));
 
 /**
  * 详情页可切换的「是/否」字段：对应入账方向、金额列（与后端 POSTING_RULES 一致）。
@@ -406,11 +408,14 @@ function calculate() {
     ElMessage.warning('请先输入正确的合同价（非负，最多两位小数）');
     return;
   }
-  const r = calcFromContractPrice(price, rates.value);
+  const r = calcFromContractPrice(price, rates.value, project.value?.area);
   form.qxReceived = fromCents(r.qxReceived);
-  form.qxSubcontractFee = fromCents(r.qxSubcontractFee);
-  form.chenPei = fromCents(r.chenPei);
-  form.qxProfit = fromCents(r.qxProfit);
+  // 安徽铁通只算企信实收，其余三项沿用原值（界面上也没有这三项）
+  if (showFull.value) {
+    form.qxSubcontractFee = fromCents(r.qxSubcontractFee);
+    form.chenPei = fromCents(r.chenPei);
+    form.qxProfit = fromCents(r.qxProfit);
+  }
   if (adjustedPosted.value.length > 0) {
     ElMessage.warning(`已计算；${adjustedPosted.value.map((k) => FLAGS[k].label).join('、')}已入账，保存后会同步调整对应流水的金额`);
   } else {
@@ -473,28 +478,28 @@ function calculate() {
             已入账，修改金额会同步调整记账流水里对应那笔的金额，并留下修改记录
           </el-text>
         </el-form-item>
-        <el-form-item label="企信支付下家" prop="qxSubcontractFee">
+        <el-form-item v-if="showFull" label="企信支付下家" prop="qxSubcontractFee">
           <el-input v-model="form.qxSubcontractFee" class="money-input"><template #prepend>¥</template></el-input>
           <el-text v-if="isPosted('paidSubcontractor')" type="warning" size="small">
             已入账，修改金额会同步调整记账流水里对应那笔的金额，并留下修改记录
           </el-text>
         </el-form-item>
-        <el-form-item label="陈沛" prop="chenPei">
+        <el-form-item v-if="showFull" label="陈沛" prop="chenPei">
           <el-input v-model="form.chenPei" class="money-input"><template #prepend>¥</template></el-input>
           <el-text v-if="isPosted('paidChenPei')" type="warning" size="small">
             已入账，修改金额会同步调整记账流水里对应那笔的金额，并留下修改记录
           </el-text>
         </el-form-item>
-        <el-form-item label="企信利润" prop="qxProfit">
+        <el-form-item v-if="showFull" label="企信利润" prop="qxProfit">
           <el-input v-model="form.qxProfit" class="money-input"><template #prepend>¥</template></el-input>
         </el-form-item>
         <el-form-item v-if="showPaidFlags" label="企信收到钱">
           <YesNoRadio v-model="form.shPaid" :confirm="(n) => confirmFlag('shPaid', n)" />
         </el-form-item>
-        <el-form-item v-if="showPaidFlags" label="支付下家">
+        <el-form-item v-if="showPaidFlags && showFull" label="支付下家">
           <YesNoRadio v-model="form.paidSubcontractor" :confirm="(n) => confirmFlag('paidSubcontractor', n)" />
         </el-form-item>
-        <el-form-item v-if="showPaidFlags" label="支付陈沛">
+        <el-form-item v-if="showPaidFlags && showFull" label="支付陈沛">
           <YesNoRadio v-model="form.paidChenPei" :confirm="(n) => confirmFlag('paidChenPei', n)" />
         </el-form-item>
         <el-form-item label="备注" prop="note">
@@ -507,7 +512,7 @@ function calculate() {
       <el-button type="primary" :loading="saving" :disabled="!project || !dirty" @click="save">确定</el-button>
     </template>
 
-    <FormulaDialog v-model="formulaVisible" :rates="rates" @update:rates="(r) => (rates = r)" />
+    <FormulaDialog v-model="formulaVisible" :rates="rates" :area="project?.area" @update:rates="(r) => (rates = r)" />
   </el-dialog>
 </template>
 

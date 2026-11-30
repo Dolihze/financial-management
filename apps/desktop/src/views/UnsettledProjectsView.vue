@@ -14,11 +14,13 @@ import { api } from '@/api';
 import { DEFAULT_PAGE_SIZE, MIN_PAGE_SIZE, PAGE_SIZES } from '@/utils/pagination';
 import { errorMessage, formatMoney, fromCents, toCents } from '@/utils/format';
 import FormulaDialog from '@/components/FormulaDialog.vue';
-import { calcFromContractPrice, loadRates, type FormulaRates } from '@/utils/projectFormula';
+import { calcFromContractPrice, loadRates, usesSubcontractFields, type FormulaRates } from '@/utils/projectFormula';
 import { useProjectRoutes } from '@/utils/projectRoutes';
 
 /** 当前区域（甘肃电信 / 安徽铁通）由侧边栏菜单 / 路径参数决定：本页只展示该区域下没有合同的项目 */
 const { area } = useProjectRoutes();
+/** 安徽铁通不使用 企信支付下家 / 陈沛 / 企信利润：表格列、统计、表单、批量计算里都隐藏（金额恒为 0） */
+const showFull = computed(() => usesSubcontractFields(area.value));
 const rows = ref<Project[]>([]);
 const loading = ref(false);
 
@@ -84,9 +86,13 @@ const totals = computed(() => {
 const summaryItems = computed(() => [
   { label: '合同价', value: totals.value.contractPrice, color: 'green' },
   { label: '企信实收', value: totals.value.qxReceived, color: 'green' },
-  { label: '企信支付下家', value: totals.value.qxSubcontractFee, color: 'red' },
-  { label: '陈沛', value: totals.value.chenPei, color: 'red' },
-  { label: '企信利润', value: totals.value.qxProfit, color: 'green' }
+  ...(showFull.value
+    ? [
+        { label: '企信支付下家', value: totals.value.qxSubcontractFee, color: 'red' },
+        { label: '陈沛', value: totals.value.chenPei, color: 'red' },
+        { label: '企信利润', value: totals.value.qxProfit, color: 'green' }
+      ]
+    : [])
 ]);
 
 // ---------- 新增 / 编辑 ----------
@@ -184,9 +190,10 @@ async function submit() {
     name: form.name.trim(),
     contractPrice: toCents(form.contractPrice.trim()),
     qxReceived: toCents(form.qxReceived.trim()),
-    qxSubcontractFee: toCents(form.qxSubcontractFee.trim()),
-    chenPei: toCents(form.chenPei.trim()),
-    qxProfit: toCents(form.qxProfit.trim())
+    // 安徽铁通不使用这三项：表单里没有，一律按 0 提交
+    qxSubcontractFee: showFull.value ? toCents(form.qxSubcontractFee.trim()) : 0,
+    chenPei: showFull.value ? toCents(form.chenPei.trim()) : 0,
+    qxProfit: showFull.value ? toCents(form.qxProfit.trim()) : 0
   };
   dlg.saving = true;
   try {
@@ -242,7 +249,7 @@ function calculate() {
     ElMessage.warning('请先输入正确的合同价（非负，最多两位小数）');
     return;
   }
-  const r = calcFromContractPrice(toCents(form.contractPrice.trim()), rates.value);
+  const r = calcFromContractPrice(toCents(form.contractPrice.trim()), rates.value, area.value);
   form.qxReceived = fromCents(r.qxReceived);
   form.qxSubcontractFee = fromCents(r.qxSubcontractFee);
   form.chenPei = fromCents(r.chenPei);
@@ -257,22 +264,25 @@ const checked = ref<Project[]>([]); // 勾选的项目（跨分页保留，靠 r
 const tableRef = ref<{ clearSelection: () => void }>();
 
 type AmountField = 'qxReceived' | 'qxSubcontractFee' | 'chenPei' | 'qxProfit';
-const AMOUNT_FIELDS: Array<{ key: AmountField; label: string }> = [
+const ALL_AMOUNT_FIELDS: Array<{ key: AmountField; label: string }> = [
   { key: 'qxReceived', label: '企信实收' },
   { key: 'qxSubcontractFee', label: '企信支付下家' },
   { key: 'chenPei', label: '陈沛' },
   { key: 'qxProfit', label: '企信利润' }
 ];
+/** 当前区域参与批量计算对比的字段：安徽铁通只有企信实收 */
+const AMOUNT_FIELDS = computed(() => (showFull.value ? ALL_AMOUNT_FIELDS : ALL_AMOUNT_FIELDS.slice(0, 1)));
 
 const recalc = reactive({ visible: false, saving: false });
 /** 预览行：每个勾选项目按当前公式算出的新金额，以及相对旧金额有变化的字段 */
 const recalcRows = computed(() =>
   checked.value.map((p) => {
-    const r = calcFromContractPrice(p.contractPrice, rates.value);
-    const next: Record<AmountField, number> = {
-      qxReceived: r.qxReceived, qxSubcontractFee: r.qxSubcontractFee, chenPei: r.chenPei, qxProfit: r.qxProfit
-    };
-    const changes = AMOUNT_FIELDS.filter((f) => next[f.key] !== p[f.key]).map((f) => ({ ...f, from: p[f.key], to: next[f.key] }));
+    const r = calcFromContractPrice(p.contractPrice, rates.value, area.value);
+    // 安徽铁通只重算企信实收；不使用的三项沿用项目当前值（不改动）
+    const next: Record<AmountField, number> = showFull.value
+      ? { qxReceived: r.qxReceived, qxSubcontractFee: r.qxSubcontractFee, chenPei: r.chenPei, qxProfit: r.qxProfit }
+      : { qxReceived: r.qxReceived, qxSubcontractFee: p.qxSubcontractFee, chenPei: p.chenPei, qxProfit: p.qxProfit };
+    const changes = AMOUNT_FIELDS.value.filter((f) => next[f.key] !== p[f.key]).map((f) => ({ ...f, from: p[f.key], to: next[f.key] }));
     return { project: p, next, changes };
   })
 );
@@ -339,28 +349,30 @@ onMounted(load);
         prop="region"
         column-key="region"
         label="地市"
-        min-width="110"
+        :min-width="showFull ? 110 : 120"
         show-overflow-tooltip
         :filters="regionFilters"
         :filter-method="() => true"
         filter-multiple
       />
-      <el-table-column prop="name" label="项目名称" min-width="200" class-name="name-cell" />
+      <el-table-column prop="name" label="项目名称" :min-width="showFull ? 200 : 260" class-name="name-cell" />
       <el-table-column label="合同价" width="130" align="right">
         <template #default="{ row }">{{ formatMoney(row.contractPrice) }}</template>
       </el-table-column>
-      <el-table-column label="企信实收" width="124" align="right">
+      <el-table-column label="企信实收" :width="showFull ? 124 : 140" align="right">
         <template #default="{ row }">{{ formatMoney(row.qxReceived) }}</template>
       </el-table-column>
-      <el-table-column label="企信支付下家" width="148" align="right">
+      <el-table-column v-if="showFull" label="企信支付下家" width="148" align="right">
         <template #default="{ row }">{{ formatMoney(row.qxSubcontractFee) }}</template>
       </el-table-column>
-      <el-table-column label="陈沛" width="120" align="right">
+      <el-table-column v-if="showFull" label="陈沛" width="120" align="right">
         <template #default="{ row }">{{ formatMoney(row.chenPei) }}</template>
       </el-table-column>
-      <el-table-column label="企信利润" width="124" align="right">
+      <el-table-column v-if="showFull" label="企信利润" width="124" align="right">
         <template #default="{ row }">{{ formatMoney(row.qxProfit) }}</template>
       </el-table-column>
+      <!-- 安徽铁通：没有支付下家 / 陈沛 / 利润，展示备注 -->
+      <el-table-column v-if="!showFull" prop="note" label="备注" min-width="260" show-overflow-tooltip />
       <el-table-column label="操作" width="130" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
@@ -409,13 +421,13 @@ onMounted(load);
         <el-form-item label="企信实收" prop="qxReceived">
           <el-input v-model="form.qxReceived" class="money-input"><template #prepend>¥</template></el-input>
         </el-form-item>
-        <el-form-item label="企信支付下家" prop="qxSubcontractFee">
+        <el-form-item v-if="showFull" label="企信支付下家" prop="qxSubcontractFee">
           <el-input v-model="form.qxSubcontractFee" class="money-input"><template #prepend>¥</template></el-input>
         </el-form-item>
-        <el-form-item label="陈沛" prop="chenPei">
+        <el-form-item v-if="showFull" label="陈沛" prop="chenPei">
           <el-input v-model="form.chenPei" class="money-input"><template #prepend>¥</template></el-input>
         </el-form-item>
-        <el-form-item label="企信利润" prop="qxProfit">
+        <el-form-item v-if="showFull" label="企信利润" prop="qxProfit">
           <el-input v-model="form.qxProfit" class="money-input"><template #prepend>¥</template></el-input>
         </el-form-item>
       </el-form>
@@ -424,10 +436,10 @@ onMounted(load);
         <el-button type="primary" :loading="dlg.saving" @click="submit">保存</el-button>
       </template>
 
-      <FormulaDialog v-model="formulaVisible" :rates="rates" @update:rates="(r) => (rates = r)" />
+      <FormulaDialog v-model="formulaVisible" :rates="rates" :area="area" @update:rates="(r) => (rates = r)" />
     </el-dialog>
 
-    <FormulaDialog v-model="toolbarFormulaVisible" :rates="rates" @update:rates="(r) => (rates = r)" />
+    <FormulaDialog v-model="toolbarFormulaVisible" :rates="rates" :area="area" @update:rates="(r) => (rates = r)" />
 
     <el-dialog
       v-model="recalc.visible"
@@ -441,7 +453,7 @@ onMounted(load);
     >
       <el-alert type="info" show-icon :closable="false" style="margin-bottom: 12px">
         <template #title>
-          将按各项目的合同价和当前公式重算 企信实收、企信支付下家、陈沛、企信利润（合同价不变）。
+          {{ showFull ? '将按各项目的合同价和当前公式重算 企信实收、企信支付下家、陈沛、企信利润（合同价不变）。' : '将按各项目的合同价和当前公式重算 企信实收（合同价不变）。' }}
         </template>
         未结算项目还没有入账，只修改项目上的金额，不影响记账流水。
       </el-alert>

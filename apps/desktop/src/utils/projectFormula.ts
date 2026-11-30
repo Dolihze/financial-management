@@ -1,9 +1,13 @@
+import type { ProjectArea } from '@fm/shared';
+
 /**
  * 项目金额公式（全部用整数分 + 整数「万分位」费率运算，不使用浮点）：
+ * 甘肃电信：
  *   企信实收       = 合同价 × 0.8（固定）
  *   企信支付下家 = 按「分包费计算方法」：固定费率 = 企信实收 × 分包费率（默认 0.75，可维护）；自定义 = 用户填写的金额（默认 0）
  *   陈沛           = 企信实收 × 0.05（固定）
  *   企信利润       = 企信实收 − 企信支付下家 − 陈沛
+ * 安徽铁通：只有「企信实收 = 合同价 × 0.85（固定，不可维护）」；企信支付下家 / 陈沛 / 企信利润不使用（恒为 0）
  */
 
 /** 费率以「万分位」整数保存：0.8 -> 8000，0.75 -> 7500 */
@@ -23,8 +27,14 @@ export interface FormulaRates {
   subcontractCustom: number;
 }
 
-export const QX_RECEIVED_RATE = 8000; // 0.8，固定不可改
+export const QX_RECEIVED_RATE = 8000; // 0.8，固定不可改（甘肃电信）
+export const ANHUI_QX_RECEIVED_RATE = 8500; // 0.85，固定不可改（安徽铁通）
 export const CHEN_PEI_RATE = 500; // 0.05，固定不可改
+
+/** 该区域是否使用「企信支付下家 / 陈沛 / 企信利润」三个字段（安徽铁通不使用） */
+export const usesSubcontractFields = (area: ProjectArea): boolean => area !== '安徽铁通';
+/** 该区域「企信实收 = 合同价 × 费率」的固定费率（万分位） */
+export const qxReceivedRateOf = (area: ProjectArea): number => (usesSubcontractFields(area) ? QX_RECEIVED_RATE : ANHUI_QX_RECEIVED_RATE);
 export const RATE_SCALE = 10000;
 export const DEFAULT_RATES: FormulaRates = { subcontractMode: 'rate', subcontractRate: 7500, subcontractCustom: 0 };
 
@@ -80,8 +90,14 @@ export interface FormulaResult {
   qxProfit: number;
 }
 
-/** 由合同价（整数分）按公式算出四个金额（整数分） */
-export function calcFromContractPrice(contractPrice: number, rates: FormulaRates): FormulaResult {
+/**
+ * 由合同价（整数分）按公式算出四个金额（整数分）。
+ * 安徽铁通只算企信实收（× 0.85），其余三项为 0；area 缺省按甘肃电信。
+ */
+export function calcFromContractPrice(contractPrice: number, rates: FormulaRates, area: ProjectArea = '甘肃电信'): FormulaResult {
+  if (!usesSubcontractFields(area)) {
+    return { qxReceived: applyRate(contractPrice, qxReceivedRateOf(area)), qxSubcontractFee: 0, chenPei: 0, qxProfit: 0 };
+  }
   const qxReceived = applyRate(contractPrice, QX_RECEIVED_RATE);
   const qxSubcontractFee =
     rates.subcontractMode === 'custom' ? rates.subcontractCustom : applyRate(qxReceived, rates.subcontractRate);

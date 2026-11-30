@@ -333,20 +333,21 @@ onMounted(load);
       <!-- 勾选列只在「正在结算中」出现；reserve-selection 让翻页后已勾选的批次仍保持勾选 -->
       <el-table-column v-if="!sealed" type="selection" width="50" :reserve-selection="true" />
       <el-table-column type="index" :index="rowIndex" label="序号" width="70" />
-      <el-table-column label="批次" min-width="140">
+      <el-table-column label="批次" :min-width="byYear ? 160 : 140">
         <template #default="{ row }">
           <a class="link" href="javascript:void(0)" title="查看该批次下的合同" @click.prevent="openBatch(row)">{{ batchTitle(row) }}</a>
         </template>
       </el-table-column>
       <el-table-column prop="contractCount" label="合同数" width="90" align="right" />
       <el-table-column prop="projectCount" label="项目数" width="90" align="right" />
-      <el-table-column label="合同总价" width="180" align="right">
+      <el-table-column label="合同总价" :width="byYear ? 160 : 180" align="right">
         <template #default="{ row }">{{ formatMoney(row.totalPrice) }}</template>
       </el-table-column>
-      <el-table-column label="企信实收" width="180" align="right">
+      <el-table-column label="企信实收" :width="byYear ? 160 : 180" align="right">
         <template #default="{ row }">{{ formatMoney(row.qxReceived) }}</template>
       </el-table-column>
-      <el-table-column label="企信利润" width="180" align="right">
+      <!-- 安徽铁通不使用企信利润 -->
+      <el-table-column v-if="area !== '安徽铁通'" label="企信利润" width="180" align="right">
         <template #default="{ row }">{{ formatMoney(row.qxProfit) }}</template>
       </el-table-column>
       <el-table-column label="相关文件" width="190" align="left" header-align="left">
@@ -357,7 +358,7 @@ onMounted(load);
           </el-button>
         </template>
       </el-table-column>
-      <el-table-column prop="note" label="备注" min-width="180" show-overflow-tooltip />
+      <el-table-column prop="note" label="备注" :min-width="byYear ? 260 : 180" show-overflow-tooltip />
       <el-table-column v-if="!sealed" label="操作" width="130" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
@@ -365,7 +366,7 @@ onMounted(load);
         </template>
       </el-table-column>
       <!-- 存档页只读：唯一的操作是取消存档 -->
-      <el-table-column v-else label="操作" width="110" fixed="right">
+      <el-table-column v-else label="操作" width="130" fixed="right">
         <template #default="{ row }">
           <el-button link type="warning" @click="unseal(row)">取消存档</el-button>
         </template>

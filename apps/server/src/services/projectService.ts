@@ -29,7 +29,9 @@ import { TransactionService } from './transactionService';
  * - 上海院已支付   -> 收入，金额取「企信实收」（入账类型沿用 qx_received，历史流水不受影响）；只有已归入合同的项目才能设为是
  * - 支付下家       -> 支出，金额取「企信支付下家」
  * - 支付陈沛       -> 支出，金额取「陈沛」
- * 入账流水统一带内置分类（category），往来单位与备注置空。
+ * 入账流水统一带内置分类（category），备注置空；往来单位：
+ * - 上海院已支付 -> 固定为内置往来单位「上海院」；支付陈沛 -> 固定为内置往来单位「陈沛」（均不需要用户选择）；
+ * - 支付下家 -> 由用户在入账时选择（必填，postingCounterpartyId）。
  * 是否结算（已结算 / 未结算项目）不再由字段表示，而由项目的合同（contract_id）是否有值判断。
  */
 const POSTING_RULES: Record<
@@ -41,11 +43,13 @@ const POSTING_RULES: Record<
     amount: 'qxReceived' | 'qxSubcontractFee' | 'chenPei';
     /** 入账流水使用的内置分类名称（与 category.kind = txType 对应） */
     category: string;
+    /** 入账流水固定使用的内置往来单位名称；null 表示由用户在入账时选择（支付下家） */
+    counterparty: string | null;
   }
 > = {
-  qx_received: { label: '上海院已支付', txType: 'income', flag: 'shPaid', amount: 'qxReceived', category: PROJECT_INCOME_CATEGORY_NAME },
-  paid_subcontractor: { label: '支付下家', txType: 'expense', flag: 'paidSubcontractor', amount: 'qxSubcontractFee', category: '企信支付下家分包费' },
-  paid_chen_pei: { label: '支付陈沛', txType: 'expense', flag: 'paidChenPei', amount: 'chenPei', category: '企信支付陈沛' }
+  qx_received: { label: '上海院已支付', txType: 'income', flag: 'shPaid', amount: 'qxReceived', category: PROJECT_INCOME_CATEGORY_NAME, counterparty: '上海院' },
+  paid_subcontractor: { label: '支付下家', txType: 'expense', flag: 'paidSubcontractor', amount: 'qxSubcontractFee', category: '企信支付下家分包费', counterparty: null },
+  paid_chen_pei: { label: '支付陈沛', txType: 'expense', flag: 'paidChenPei', amount: 'chenPei', category: '企信支付陈沛', counterparty: '陈沛' }
 };
 const POSTING_KINDS = Object.keys(POSTING_RULES) as ProjectPostingKind[];
 
@@ -204,6 +208,18 @@ export class ProjectService {
   private postingCategoryId(kind: ProjectPostingKind): string | null {
     const rule = POSTING_RULES[kind];
     return this.categories.findByName(rule.txType, rule.category)?.id ?? null;
+  }
+
+  /**
+   * 入账流水的往来单位 id：固定单位的字段（上海院已支付 / 支付陈沛）按名称取内置往来单位；
+   * 支付下家取用户选择的 postingCounterpartyId。内置单位不可删改，正常情况下一定存在；
+   * 极端情况（如被手工改库）找不到则不带往来单位，入账仍可进行。
+   */
+  private postingCounterpartyId(kind: ProjectPostingKind, chosen: string | undefined): string | undefined {
+    const fixed = POSTING_RULES[kind].counterparty;
+    if (fixed === null) return chosen;
+    const row = this.db.prepare('SELECT id FROM counterparty WHERE name = ? AND archived = 0').get(fixed) as { id: string } | undefined;
+    return row?.id;
   }
 
   /** 各项目当前「有效入账」的字段（有对应流水；流水被删除时入账关联一并删除） */
@@ -439,6 +455,14 @@ export class ProjectService {
     if (toPost.length > 0 && !input.postingAccountId) {
       throw new AppError('切换为「是」会入账，请选择入账账户', 400, 'POSTING_ACCOUNT_REQUIRED');
     }
+    // 支付下家入账必须指明收款的往来单位（下家）；上海院已支付 / 支付陈沛固定使用内置往来单位，传了 postingCounterpartyId 也忽略
+    if (toPost.includes('paid_subcontractor')) {
+      if (!input.postingCounterpartyId) {
+        throw new AppError('「支付下家」切换为「是」会入账，请选择往来单位', 400, 'POSTING_COUNTERPARTY_REQUIRED');
+      }
+      const cp = this.db.prepare('SELECT 1 FROM counterparty WHERE id = ? AND archived = 0').get(input.postingCounterpartyId);
+      if (!cp) throw new AppError('所选往来单位不存在', 404, 'NOT_FOUND');
+    }
 
     const revertedFiles: string[] = [];
     this.db.transaction(() => {
@@ -508,7 +532,8 @@ export class ProjectService {
             type: rule.txType,
             amount,
             accountId: input.postingAccountId,
-            categoryId: this.postingCategoryId(kind), // 内置分类；往来单位、备注置空
+            categoryId: this.postingCategoryId(kind), // 内置分类；备注置空
+            counterpartyId: this.postingCounterpartyId(kind, input.postingCounterpartyId), // 上海院/陈沛固定，支付下家由用户选
             note: ''
           })
         )();

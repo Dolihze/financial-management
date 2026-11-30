@@ -184,6 +184,8 @@ export interface CreateTransactionInput {
 export interface Counterparty {
   id: string;
   name: string;
+  /** 内置往来单位（上海院、王荣霞、博越、锐辰）：不可编辑/删除 */
+  builtin: boolean;
   /** 被多少笔流水关联（仅列表接口返回） */
   usageCount?: number;
 }
@@ -291,6 +293,8 @@ export interface UpdateProjectInput {
    * 没有字段从否切到是时可省略。
    */
   postingAccountId?: string;
+  /** 「支付下家」从否切到是时必填：入账流水的往来单位（收款的下家）。上海院已支付 / 支付陈沛固定使用内置往来单位「上海院」/「陈沛」，不需要传 */
+  postingCounterpartyId?: string;
   /** 入账日期 YYYY-MM-DD（流水的业务发生日期）；同一次保存里的多笔入账共用。省略时用服务器当天 */
   postingDate?: string;
 }

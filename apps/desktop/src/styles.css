@@ -356,3 +356,25 @@ body {
   font-size: 18px;
   word-break: break-all;
 }
+
+/* 项目「是/否」切换确认框（ElMessageBox customClass）：加宽，避免「往来单位：」等标签被挤成两行；标签固定宽度对齐，控件撑满 */
+.posting-confirm-box {
+  width: 560px;
+  max-width: 92vw;
+}
+.posting-confirm-box .posting-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.posting-confirm-box .posting-label {
+  flex: 0 0 auto;
+  min-width: 6em;
+  white-space: nowrap;
+}
+.posting-confirm-box .posting-row > .el-select,
+.posting-confirm-box .posting-row > .el-date-editor {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}

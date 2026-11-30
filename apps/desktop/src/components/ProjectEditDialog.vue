@@ -11,6 +11,7 @@ import { computed, h, reactive, ref, watch } from 'vue';
 import { api } from '@/api';
 import FormulaDialog from '@/components/FormulaDialog.vue';
 import YesNoRadio from '@/components/YesNoRadio.vue';
+import { useBaseStore } from '@/stores/base';
 import { errorMessage, formatMoney, fromCents, toCents, today } from '@/utils/format';
 import { calcFromContractPrice, loadRates, usesSubcontractFields, type FormulaRates } from '@/utils/projectFormula';
 
@@ -22,6 +23,7 @@ const props = defineProps<{ modelValue: boolean; projectId: string }>();
 const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void; (e: 'saved'): void }>();
 const visible = computed({ get: () => props.modelValue, set: (v) => emit('update:modelValue', v) });
 const id = computed(() => props.projectId);
+const base = useBaseStore();
 
 const loading = ref(false);
 const saving = ref(false);
@@ -61,6 +63,8 @@ const regionOptions = ref<string[]>([]);
 const accountId = ref<string>('');
 /** 入账日期（YYYY-MM-DD）：每次打开「切换为是」的弹窗都重置为今天，本次保存里的入账共用 */
 const postingDate = ref<string>(today());
+/** 「支付下家」入账的往来单位（收款的下家）：每次切换为是时重新选择 */
+const postingCounterpartyId = ref<string>('');
 
 /** 表单里金额用「元」的字符串编辑，提交时用 toCents 转整数分，不做浮点运算 */
 interface FormState {
@@ -172,6 +176,15 @@ async function confirmFlag(flag: ToggleKey, next: boolean): Promise<boolean> {
       postingDate.value = today(); // 日期默认当天，不沿用上次选的日期，避免误入账到旧日期
       // 支出方向叫「出账」账户/日期，收入方向叫「入账」
       const verb = meta.direction === '支出' ? '出账' : '入账';
+      // 「支付下家」入账需要指明收款的往来单位（下家）；其它字段不需要
+      const needCounterparty = flag === 'paidSubcontractor';
+      if (needCounterparty) {
+        postingCounterpartyId.value = ''; // 每次都重新选，避免沿用上一次误选的下家
+        await base.loadCounterparties(); // 往来单位可能刚在流水页增删，取最新的
+      }
+      /** 一行「标签 + 控件」：标签固定宽度且不换行，控件撑满剩余宽度 */
+      const row = (label: string, control: ReturnType<typeof h>, first = false) =>
+        h('div', { class: 'posting-row', style: first ? undefined : 'margin-top:8px' }, [h('span', { class: 'posting-label' }, label), control]);
       await ElMessageBox({
         title: `确认切换「${meta.label}」为「是」？`,
         showCancelButton: true,
@@ -179,24 +192,42 @@ async function confirmFlag(flag: ToggleKey, next: boolean): Promise<boolean> {
         confirmButtonText: '确认切换',
         cancelButtonText: '取消',
         type: 'warning',
+        customClass: 'posting-confirm-box',
         message: () =>
           h('div', null, [
             h('p', { style: 'margin:0 0 8px' }, `切换为「是」并保存后，会产生一笔${meta.direction}：${amountText}。请确认不是误操作。`),
-            h('div', { style: 'display:flex;align-items:center;gap:8px' }, [
-              h('span', null, `${verb}账户：`),
+            row(
+              `${verb}账户：`,
               h(
                 ElSelect,
                 {
                   modelValue: accountId.value,
                   'onUpdate:modelValue': (v: string) => (accountId.value = v),
-                  placeholder: '请选择账户',
-                  style: 'width:260px'
+                  placeholder: '请选择账户'
                 },
                 () => accounts.value.map((a) => h(ElOption, { key: a.id, value: a.id, label: `${a.name}（余额 ${formatMoney(a.balance)}）` }))
-              )
-            ]),
-            h('div', { style: 'display:flex;align-items:center;gap:8px;margin-top:8px' }, [
-              h('span', null, `${verb}日期：`),
+              ),
+              true
+            ),
+            ...(needCounterparty
+              ? [
+                  row(
+                    '往来单位：',
+                    h(
+                      ElSelect,
+                      {
+                        modelValue: postingCounterpartyId.value,
+                        'onUpdate:modelValue': (v: string) => (postingCounterpartyId.value = v),
+                        placeholder: '请选择往来单位（可输入搜索）',
+                        filterable: true
+                      },
+                      () => base.counterparties.map((c) => h(ElOption, { key: c.id, value: c.id, label: c.name }))
+                    )
+                  )
+                ]
+              : []),
+            row(
+              `${verb}日期：`,
               h(ElDatePicker, {
                 modelValue: postingDate.value,
                 'onUpdate:modelValue': (v: string | null) => (postingDate.value = v ?? ''),
@@ -204,15 +235,18 @@ async function confirmFlag(flag: ToggleKey, next: boolean): Promise<boolean> {
                 valueFormat: 'YYYY-MM-DD',
                 format: 'YYYY-MM-DD',
                 clearable: false,
-                placeholder: '请选择日期',
-                style: 'width:260px'
+                placeholder: '请选择日期'
               })
-            ])
+            )
           ]),
         beforeClose: (action, _inst, done) => {
           if (action === 'confirm' && !accountId.value) {
             ElMessage.warning(`请选择${verb}账户`);
             return; // 不关闭弹窗
+          }
+          if (action === 'confirm' && needCounterparty && !postingCounterpartyId.value) {
+            ElMessage.warning('请选择往来单位');
+            return;
           }
           if (action === 'confirm' && !/^\d{4}-\d{2}-\d{2}$/.test(postingDate.value)) {
             ElMessage.warning(`请选择${verb}日期`);
@@ -273,6 +307,7 @@ async function load() {
   loading.value = true;
   project.value = null;
   accountId.value = '';
+  postingCounterpartyId.value = '';
   try {
     const [p, accs, cons, regionList, openBatches] = await Promise.all([
       api.projects.get(id.value), api.accounts.list(), api.contracts.list(), api.regions.list(), api.batches.list(false)
@@ -336,6 +371,10 @@ async function save() {
     ElMessage.warning('切换为「是」需要出账，请重新切换并选择出账账户');
     return;
   }
+  if (newlyPosted.value.includes('paidSubcontractor') && !postingCounterpartyId.value) {
+    ElMessage.warning('「支付下家」切换为「是」需要选择往来单位，请重新切换并选择');
+    return;
+  }
   // 已入账字段的金额有修改：提示会同步调整账上的流水金额，确认后才保存
   if (adjustedPosted.value.length > 0 && !(await confirmAdjust())) return;
   const before = project.value?.postedKinds ?? [];
@@ -358,7 +397,9 @@ async function save() {
       paidChenPei: form.paidChenPei,
       note: form.note.trim(),
       // 只有本次有字段从否切到是（需要入账）时才带账户
-      ...(newlyPosted.value.length > 0 ? { postingAccountId: accountId.value, postingDate: postingDate.value } : {})
+      ...(newlyPosted.value.length > 0 ? { postingAccountId: accountId.value, postingDate: postingDate.value } : {}),
+      // 支付下家从否切到是时带上往来单位
+      ...(newlyPosted.value.includes('paidSubcontractor') ? { postingCounterpartyId: postingCounterpartyId.value } : {})
     });
     fillForm(project.value);
     // 入账/回退会改变账户余额，刷新账户列表供下次选择

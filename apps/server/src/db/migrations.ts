@@ -292,5 +292,45 @@ export const migrations: Migration[] = [
           AND NOT EXISTS (SELECT 1 FROM category WHERE kind = 'expense' AND name = '家庭支出');
       UPDATE category SET sort_order = 12 WHERE kind = 'expense' AND name = '其他支出' AND builtin = 1;
     `
+  },
+  {
+    version: 8,
+    name: 'builtin_counterparties',
+    sql: `
+      -- 往来单位新增 builtin / sort_order：内置单位（上海院、王荣霞、博越、锐辰）不可编辑/删除，列表中排在最前。
+      -- 新库与已有库都由本迁移写入（往来单位没有 seedDefaults）。
+      ALTER TABLE counterparty ADD COLUMN builtin INTEGER NOT NULL DEFAULT 0 CHECK (builtin IN (0,1));
+      ALTER TABLE counterparty ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;
+      -- 用户之前已自建的同名单位（含已删除/归档的）：就地升级为内置并恢复可用（保留 id，已有流水不受影响）；
+      -- 名称唯一，不能再插入新行。已归档的单位当时关联流水的 counterparty_id 已置空，名称快照保留，不再回挂。
+      UPDATE counterparty SET builtin = 1, archived = 0, sort_order = 1 WHERE name = '上海院';
+      UPDATE counterparty SET builtin = 1, archived = 0, sort_order = 2 WHERE name = '王荣霞';
+      UPDATE counterparty SET builtin = 1, archived = 0, sort_order = 3 WHERE name = '博越';
+      UPDATE counterparty SET builtin = 1, archived = 0, sort_order = 4 WHERE name = '锐辰';
+      INSERT INTO counterparty (id, name, archived, created_at, builtin, sort_order)
+        SELECT lower(hex(randomblob(16))), '上海院', 0, strftime('%Y-%m-%dT%H:%M:%fZ','now'), 1, 1
+        WHERE NOT EXISTS (SELECT 1 FROM counterparty WHERE name = '上海院');
+      INSERT INTO counterparty (id, name, archived, created_at, builtin, sort_order)
+        SELECT lower(hex(randomblob(16))), '王荣霞', 0, strftime('%Y-%m-%dT%H:%M:%fZ','now'), 1, 2
+        WHERE NOT EXISTS (SELECT 1 FROM counterparty WHERE name = '王荣霞');
+      INSERT INTO counterparty (id, name, archived, created_at, builtin, sort_order)
+        SELECT lower(hex(randomblob(16))), '博越', 0, strftime('%Y-%m-%dT%H:%M:%fZ','now'), 1, 3
+        WHERE NOT EXISTS (SELECT 1 FROM counterparty WHERE name = '博越');
+      INSERT INTO counterparty (id, name, archived, created_at, builtin, sort_order)
+        SELECT lower(hex(randomblob(16))), '锐辰', 0, strftime('%Y-%m-%dT%H:%M:%fZ','now'), 1, 4
+        WHERE NOT EXISTS (SELECT 1 FROM counterparty WHERE name = '锐辰');
+    `
+  },
+  {
+    version: 9,
+    name: 'builtin_counterparty_chen_pei',
+    sql: `
+      -- 新增内置往来单位「陈沛」（排在锐辰之后）：项目「支付陈沛」入账时流水的往来单位固定为它，不需要用户选择。
+      -- 用户之前已自建/删除过的同名单位：就地升级为内置并恢复可用（保留 id，已有流水不受影响）；名称唯一，不能再插入新行。
+      UPDATE counterparty SET builtin = 1, archived = 0, sort_order = 5 WHERE name = '陈沛';
+      INSERT INTO counterparty (id, name, archived, created_at, builtin, sort_order)
+        SELECT lower(hex(randomblob(16))), '陈沛', 0, strftime('%Y-%m-%dT%H:%M:%fZ','now'), 1, 5
+        WHERE NOT EXISTS (SELECT 1 FROM counterparty WHERE name = '陈沛');
+    `
   }
 ];

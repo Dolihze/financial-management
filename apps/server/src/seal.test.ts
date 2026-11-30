@@ -67,8 +67,9 @@ async function seed(batchNo: number, flags: Array<[boolean, boolean, boolean]>, 
 /** 把项目三项流程设为指定值（需要入账的字段带入账账户） */
 async function setFlags(projectId: string, [sh, sub, chen]: [boolean, boolean, boolean]) {
   const p = await get(`/api/projects/${projectId}`);
+  const cp = ((await post('/api/counterparties', { name: `下家-${projectId}` })).json() as { id: string }).id;
   const res = await patch(`/api/projects/${projectId}`, {
-    ...p, shPaid: sh, paidSubcontractor: sub, paidChenPei: chen, postingAccountId: accountId, postingDate: '2026-03-15'
+    ...p, shPaid: sh, paidSubcontractor: sub, paidChenPei: chen, postingAccountId: accountId, postingCounterpartyId: cp, postingDate: '2026-03-15'
   });
   expect(res.statusCode, JSON.stringify(res.json())).toBe(200);
 }

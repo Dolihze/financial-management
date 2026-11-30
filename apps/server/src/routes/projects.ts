@@ -31,6 +31,8 @@ const updateSchema = z.object({
   note: z.string().trim().max(500).optional(),
   /** 本次保存有字段从否切到是（入账）时必填，在服务层校验 */
   postingAccountId: z.string().min(1).optional(),
+  /** 「支付下家」切换为是时必填的往来单位（在服务层校验） */
+  postingCounterpartyId: z.string().min(1).optional(),
   /** 入账日期，YYYY-MM-DD，且必须是真实存在的日期 */
   postingDate: z
     .string()

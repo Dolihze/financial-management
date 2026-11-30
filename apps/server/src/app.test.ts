@@ -1,4 +1,4 @@
-﻿import ExcelJS from 'exceljs';
+import ExcelJS from 'exceljs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp, type BuiltApp } from './app';
 
@@ -640,10 +640,13 @@ describe('项目管理（Excel 导入）', () => {
       contractNo: 'HT-1', region: '陇南', name: '入账项目',
       contractPrice: 100_000, qxReceived: 80_000, qxSubcontractFee: 40_000, chenPei: 5_000, qxProfit: 35_000,
       shPaid: false, paidSubcontractor: false, paidChenPei: false,
+      postingCounterpartyId: cpId,
       ...over
     });
+    let cpId = '';
     const setup = async () => {
       const acc = await makeAccount('入账账户', 1_000_000);
+      cpId = ((await post('/api/counterparties', { name: '下家甲' })).json() as { id: string }).id;
       await ctx.app.inject({
         method: 'POST', url: importUrl('commit'),
         // 已结算项目（有合同编号）才能把「上海院已支付」设为是；导入的标记都是否，没有流水
@@ -670,7 +673,7 @@ describe('项目管理（Excel 导入）', () => {
       expect(sum('income')).toEqual([80_000]); // 企信实收
       expect(sum('expense')).toEqual([-40_000, -5_000]); // 分包费 + 陈沛，支出为负
       expect(await balance(acc)).toBe(1_000_000 + 80_000 - 40_000 - 5_000);
-      // 入账流水：按字段使用内置分类，往来单位与备注置空
+      // 入账流水：按字段使用内置分类；往来单位：上海院已支付=上海院、支付陈沛=陈沛（固定，无需选择）、支付下家=所选下家；备注置空
       const listed = ((await ctx.app.inject({ url: `/api/transactions?accountId=${acc}&limit=100` })).json() as {
         items: Array<{ type: string; categoryName: string; counterparty: string; counterpartyId: string | null; note: string; lines: Array<{ amount: number }> }>;
       }).items;
@@ -678,29 +681,47 @@ describe('项目管理（Excel 导入）', () => {
       expect(catOf(80_000)).toMatchObject({ categoryName: '项目收入' });
       expect(catOf(-40_000)).toMatchObject({ categoryName: '企信支付下家分包费' });
       expect(catOf(-5_000)).toMatchObject({ categoryName: '企信支付陈沛' });
-      for (const t of listed) expect(t).toMatchObject({ counterparty: '', counterpartyId: null, note: '' });
+      for (const t of listed) expect(t).toMatchObject({ note: '' });
+      expect(catOf(-40_000)).toMatchObject({ counterparty: '下家甲', counterpartyId: cpId });
+      expect(catOf(80_000)).toMatchObject({ counterparty: '上海院', counterpartyId: expect.any(String) });
+      expect(catOf(-5_000)).toMatchObject({ counterparty: '陈沛', counterpartyId: expect.any(String) });
     });
 
-    it('只把「支付下家」切换为是：恰好新增一笔支出，金额为企信支付下家，分类「企信支付下家分包费」，往来单位和备注为空', async () => {
+    it('只把「支付下家」切换为是：恰好新增一笔支出，金额为企信支付下家，分类「企信支付下家分包费」，往来单位为所选下家、备注为空', async () => {
       const { acc, id } = await setup();
       expect((await patch(id, full({ paidSubcontractor: true, postingAccountId: acc, postingDate: '2026-04-01' }))).statusCode).toBe(200);
       const items = ((await ctx.app.inject({ url: `/api/transactions?accountId=${acc}&limit=100` })).json() as {
         items: Array<{ type: string; occurredOn: string; categoryName: string; counterparty: string; note: string; lines: Array<{ amount: number }> }>;
       }).items;
       expect(items).toHaveLength(1);
-      expect(items[0]).toMatchObject({ type: 'expense', occurredOn: '2026-04-01', categoryName: '企信支付下家分包费', counterparty: '', note: '' });
+      expect(items[0]).toMatchObject({ type: 'expense', occurredOn: '2026-04-01', categoryName: '企信支付下家分包费', counterparty: '下家甲', note: '' });
       expect(items[0]!.lines[0]!.amount).toBe(-40_000);
     });
 
-    it('只把「支付陈沛」切换为是：恰好新增一笔支出，金额为陈沛，分类「企信支付陈沛」，往来单位和备注为空', async () => {
+    it('只把「支付陈沛」切换为是：恰好新增一笔支出，金额为陈沛，分类「企信支付陈沛」，往来单位固定为内置「陈沛」，备注为空', async () => {
       const { acc, id } = await setup();
-      expect((await patch(id, full({ paidChenPei: true, postingAccountId: acc }))).statusCode).toBe(200);
+      expect((await patch(id, full({ paidChenPei: true, postingAccountId: acc, postingCounterpartyId: undefined }))).statusCode).toBe(200);
       const items = ((await ctx.app.inject({ url: `/api/transactions?accountId=${acc}&limit=100` })).json() as {
-        items: Array<{ type: string; categoryName: string; counterparty: string; note: string; lines: Array<{ amount: number }> }>;
+        items: Array<{ type: string; categoryName: string; counterparty: string; counterpartyId: string | null; note: string; lines: Array<{ amount: number }> }>;
       }).items;
       expect(items).toHaveLength(1);
-      expect(items[0]).toMatchObject({ type: 'expense', categoryName: '企信支付陈沛', counterparty: '', note: '' });
+      expect(items[0]).toMatchObject({ type: 'expense', categoryName: '企信支付陈沛', counterparty: '陈沛', note: '' });
       expect(items[0]!.lines[0]!.amount).toBe(-5_000);
+      const cp = ((await ctx.app.inject({ url: '/api/counterparties' })).json() as Array<{ id: string; name: string; builtin: boolean }>).find((c) => c.name === '陈沛')!;
+      expect(cp.builtin).toBe(true);
+      expect(items[0]!.counterpartyId).toBe(cp.id);
+    });
+
+    it('只把「上海院已支付」切换为是：收入流水的往来单位固定为内置「上海院」，无需选择', async () => {
+      const { acc, id } = await setup();
+      expect((await patch(id, full({ shPaid: true, postingAccountId: acc, postingCounterpartyId: undefined }))).statusCode).toBe(200);
+      const items = ((await ctx.app.inject({ url: `/api/transactions?accountId=${acc}&limit=100` })).json() as {
+        items: Array<{ type: string; categoryName: string; counterparty: string; counterpartyId: string | null }>;
+      }).items;
+      expect(items).toHaveLength(1);
+      expect(items[0]).toMatchObject({ type: 'income', categoryName: '项目收入', counterparty: '上海院' });
+      const cp = ((await ctx.app.inject({ url: '/api/counterparties' })).json() as Array<{ id: string; name: string }>).find((c) => c.name === '上海院')!;
+      expect(items[0]!.counterpartyId).toBe(cp.id);
     });
 
     it('是 -> 否：删除对应流水（物理删除，写审计），余额回退，其他字段的流水不受影响', async () => {
@@ -771,6 +792,28 @@ describe('项目管理（Excel 导入）', () => {
       expect(p).toMatchObject({ region: '陇南', shPaid: false, postedKinds: [] });
       expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM project_posting').get()).toEqual({ n: 0 });
       expect(await balance(acc)).toBe(1_000_000);
+    });
+
+    it('「支付下家」切换为是必须选往来单位：缺少 400 POSTING_COUNTERPARTY_REQUIRED，不存在/已删除 404；项目与流水都不变；其它字段入账不需要往来单位', async () => {
+      const { acc, id } = await setup();
+      const missing = await patch(id, full({ paidSubcontractor: true, postingAccountId: acc, postingCounterpartyId: undefined, region: '不应保存' }));
+      expect(missing.statusCode).toBe(400);
+      expect(missing.json()).toMatchObject({ code: 'POSTING_COUNTERPARTY_REQUIRED' });
+      expect((await patch(id, full({ paidSubcontractor: true, postingAccountId: acc, postingCounterpartyId: 'nope' }))).statusCode).toBe(404);
+      // 已被删除（归档）的往来单位同样不可用
+      const gone = ((await post('/api/counterparties', { name: '已删下家' })).json() as { id: string }).id;
+      expect((await delJson(`/api/counterparties/${gone}`)).statusCode).toBe(200);
+      expect((await patch(id, full({ paidSubcontractor: true, postingAccountId: acc, postingCounterpartyId: gone }))).statusCode).toBe(404);
+      expect(await txOf(acc)).toHaveLength(0);
+      expect(await balance(acc)).toBe(1_000_000);
+      expect(((await ctx.app.inject({ url: `/api/projects/${id}` })).json() as { region: string }).region).toBe('陇南');
+
+      // 企信收到钱 / 支付陈沛不需要选往来单位（固定为上海院 / 陈沛）；即使传了别的单位也被忽略，不会写到流水上
+      expect((await patch(id, full({ shPaid: true, paidChenPei: true, postingAccountId: acc, postingCounterpartyId: cpId }))).statusCode).toBe(200);
+      const listed = ((await ctx.app.inject({ url: `/api/transactions?accountId=${acc}&limit=100` })).json() as { items: Array<{ type: string; counterparty: string }> }).items;
+      expect(listed).toHaveLength(2);
+      expect(listed.find((t) => t.type === 'income')!.counterparty).toBe('上海院');
+      expect(listed.find((t) => t.type === 'expense')!.counterparty).toBe('陈沛');
     });
 
     it('已入账的字段可以改对应金额：原流水金额同步调整、余额随之变化，并在流水备注留下修改记录；未入账字段的金额照常可改', async () => {
@@ -973,7 +1016,8 @@ describe('项目管理（Excel 导入）', () => {
     /** 按项目当前数据 + 覆盖项走一次 PATCH（入账用） */
     async function setFlags(id: string, acc: string, flags: { shPaid?: boolean; paidSubcontractor?: boolean; paidChenPei?: boolean }) {
       const p = await getProject(id);
-      const res = await patch(id, { ...p, shPaid: false, paidSubcontractor: false, paidChenPei: false, ...flags, postingAccountId: acc, postingDate: '2026-03-15' });
+      const cp = ((await post('/api/counterparties', { name: `下家-${id}` })).json() as { id: string }).id;
+      const res = await patch(id, { ...p, shPaid: false, paidSubcontractor: false, paidChenPei: false, ...flags, postingAccountId: acc, postingCounterpartyId: cp, postingDate: '2026-03-15' });
       expect(res.statusCode, JSON.stringify(res.json())).toBe(200);
     }
 
@@ -1500,7 +1544,7 @@ describe('未结算项目 / 已结算项目（同一张 project 表，按「合�
     // 入账流水：内置分类「项目收入」，往来单位、备注为空
     const listed = ((await get('/api/transactions?limit=100')) as { items: Array<{ categoryName: string; counterparty: string; note: string }> }).items;
     expect(listed).toHaveLength(1);
-    expect(listed[0]).toMatchObject({ categoryName: '项目收入', counterparty: '', note: '' });
+    expect(listed[0]).toMatchObject({ categoryName: '项目收入', counterparty: '上海院', note: '' });
     expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='project' AND entity_id=? AND action='update'").get(a.id)).toEqual({ n: 1 });
 
     // 已入账不能直接删除项目
@@ -2645,9 +2689,41 @@ describe('删除收入分类（归档式）', () => {
 });
 describe('往来单位管理', () => {
   const del = (id: string) => ctx.app.inject({ method: 'DELETE', url: `/api/counterparties/${id}` });
-  const list = async () => (await ctx.app.inject({ url: '/api/counterparties' })).json() as Array<{ id: string; name: string; usageCount: number }>;
+  const listAll = async () => (await ctx.app.inject({ url: '/api/counterparties' })).json() as Array<{ id: string; name: string; builtin: boolean; usageCount: number }>;
+  /** 自建的往来单位（不含内置的 上海院/王荣霞/博越/锐辰，内置项见专门用例） */
+  const list = async () => (await listAll()).filter((c) => !c.builtin);
   const mk = async (name: string) => (await post('/api/counterparties', { name })).json() as { id: string };
 
+      it('内置往来单位：上海院、王荣霞、博越、锐辰、陈沛默认存在、排在最前；不可编辑/删除（403），名称被占用不能再建', async () => {
+    await mk('甲公司');
+    const all = await listAll();
+    expect(all.map((c) => c.name)).toEqual(['上海院', '王荣霞', '博越', '锐辰', '陈沛', '甲公司']);
+    expect(all.map((c) => c.builtin)).toEqual([true, true, true, true, true, false]);
+
+    for (const c of all.filter((x) => x.builtin)) {
+      const edit = await patchJson('/api/counterparties/' + c.id, { name: '改名' });
+      expect(edit.statusCode).toBe(403);
+      expect(edit.json()).toMatchObject({ code: 'BUILTIN_READONLY' });
+      const rm = await del(c.id);
+      expect(rm.statusCode).toBe(403);
+      expect(rm.json()).toMatchObject({ code: 'BUILTIN_READONLY' });
+    }
+    expect((await listAll()).map((c) => c.name)).toEqual(['上海院', '王荣霞', '博越', '锐辰', '陈沛', '甲公司']); // 都没变
+    // 内置名称已被占用，不能再新建同名；也不能把别的单位改成内置名称
+    expect((await post('/api/counterparties', { name: '上海院' })).statusCode).toBe(409);
+    const other = await mk('乙公司');
+    expect((await patchJson('/api/counterparties/' + other.id, { name: '博越' })).statusCode).toBe(409);
+  });
+
+  it('内置往来单位可正常用于流水（含项目「支付下家」入账），统计与筛选不受影响', async () => {
+    const a = await makeAccount('银行A', 0);
+    const sh = (await listAll()).find((c) => c.name === '上海院')!;
+    const tx = (await post('/api/transactions', { occurredOn: '2026-01-10', type: 'income', amount: 100, accountId: a.id, counterpartyId: sh.id })).json() as { counterparty: string };
+    expect(tx).toMatchObject({ counterparty: '上海院' });
+    expect((await listAll()).find((c) => c.id === sh.id)!.usageCount).toBe(1);
+    const items = ((await ctx.app.inject({ url: '/api/transactions?counterpartyId=' + sh.id })).json() as { items: unknown[] }).items;
+    expect(items).toHaveLength(1);
+  });
   it('列表按新增时间倒序，最新新增的排在最前', async () => {
     await mk('甲公司');
     await mk('乙公司');

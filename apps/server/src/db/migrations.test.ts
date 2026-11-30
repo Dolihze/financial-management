@@ -366,6 +366,56 @@ describe('已有数据库自动升级（以后改字段不需要删库重建）'
     fresh.close();
   });
 
+  it('v8/v9 内置往来单位：已有库升级后补上 上海院/王荣霞/博越/锐辰/陈沛；用户已建的同名单位（含已删除的）就地升级为内置，流水不丢；幂等', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fm-mig-'));
+    dirs.push(dir);
+    const path = join(dir, 'finance.db');
+
+    const old = new Database(path);
+    old.pragma('journal_mode = WAL');
+    old.pragma('foreign_keys = ON');
+    old.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)');
+    for (const m of migrations.filter((x) => x.version <= 7)) {
+      old.exec(m.sql);
+      old.prepare('INSERT INTO schema_migrations VALUES (?,?,?)').run(m.version, m.name, NOW);
+    }
+    const insCp = (id: string, name: string, archived: number) =>
+      old.prepare('INSERT INTO counterparty (id,name,archived,created_at) VALUES (?,?,?,?)').run(id, name, archived, NOW);
+    insCp('mine', '博越', 0); // 用户自建同名单位，已有流水在用
+    insCp('gone', '锐辰', 1); // 之前建过又删除（归档）的同名单位
+    insCp('other', '杭州云岚', 0);
+    insCp('cp', '陈沛', 0); // 用户自建了「陈沛」，已有流水在用（v9 就地升级为内置）
+    old.prepare(`INSERT INTO account (id,name,type,created_at,updated_at,device_id) VALUES ('a1','账户','bank',?,?,'d')`).run(NOW, NOW);
+    old.prepare(`INSERT INTO tx (id,occurred_on,type,summary,counterparty_id,counterparty,created_at,updated_at,device_id) VALUES ('t1','2026-01-01','expense','','mine','博越',?,?,'d')`).run(NOW, NOW);
+    old.prepare(`INSERT INTO tx (id,occurred_on,type,summary,counterparty_id,counterparty,created_at,updated_at,device_id) VALUES ('t2','2026-01-02','expense','','cp','陈沛',?,?,'d')`).run(NOW, NOW);
+    old.close();
+
+    const db = openDatabase(path);
+    const rows = db
+      .prepare('SELECT id, name, builtin, archived FROM counterparty WHERE archived = 0 ORDER BY builtin DESC, sort_order ASC, name')
+      .all() as Array<{ id: string; name: string; builtin: number; archived: number }>;
+    expect(rows.map((r) => r.name)).toEqual(['上海院', '王荣霞', '博越', '锐辰', '陈沛', '杭州云岚']);
+    expect(rows.map((r) => r.builtin)).toEqual([1, 1, 1, 1, 1, 0]);
+    expect(rows.find((r) => r.name === '陈沛')!.id).toBe('cp'); // 自建「陈沛」就地升级，id 不变
+    expect(rows.find((r) => r.name === '博越')!.id).toBe('mine'); // 同名单位就地升级，id 不变
+    expect(rows.find((r) => r.name === '锐辰')!.id).toBe('gone'); // 已删除的同名单位恢复为内置并可用
+    expect(db.prepare("SELECT counterparty_id FROM tx WHERE id = 't1'").get()).toEqual({ counterparty_id: 'mine' }); // 流水不丢
+    expect(db.prepare("SELECT counterparty_id FROM tx WHERE id = 't2'").get()).toEqual({ counterparty_id: 'cp' });
+    db.close();
+
+    const again = openDatabase(path); // 幂等：不重复插入
+    expect(again.prepare('SELECT COUNT(*) AS n FROM counterparty').get()).toEqual({ n: 6 });
+    again.close();
+
+    // 全新空库：迁移直接写入 4 个内置单位
+    const fresh = new Database(':memory:');
+    runMigrations(fresh);
+    expect(fresh.prepare('SELECT name FROM counterparty WHERE builtin = 1 ORDER BY sort_order').all()).toEqual([
+      { name: '上海院' }, { name: '王荣霞' }, { name: '博越' }, { name: '锐辰' }, { name: '陈沛' }
+    ]);
+    fresh.close();
+  });
+
   it('新增迁移的约定：版本号从 1 开始连续递增，没有重复或跳号', () => {
     const versions = migrations.map((m) => m.version).sort((a, b) => a - b);
     expect(versions).toEqual(versions.map((_, i) => i + 1));

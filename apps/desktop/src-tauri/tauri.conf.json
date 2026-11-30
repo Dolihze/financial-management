@@ -13,10 +13,10 @@
     "windows": [
       {
         "title": "财务管理",
-        "width": 1800,
+        "width": 1850,
         "height": 1100,
-        "minWidth": 1800,
-        "minHeight": 700,
+        "minWidth": 1850,
+        "minHeight": 1100,
         "center": true,
         "maximized": true,
         "resizable": true,

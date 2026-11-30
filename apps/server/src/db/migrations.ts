@@ -252,5 +252,24 @@ export const migrations: Migration[] = [
       DROP INDEX uq_batch_no;
       CREATE UNIQUE INDEX uq_batch_area_no ON batch(area, batch_no) WHERE archived = 0;
     `
+  },
+  {
+    version: 6,
+    name: 'region_dict',
+    sql: `
+      -- 地市字典：按区域维护，项目的 region（地市）仍存名称文本，字典只用于下拉选择与统一维护。
+      -- 用已有项目里出现过的（区域, 地市）回填，保证升级后下拉里仍有现有地市可选
+      CREATE TABLE region (
+        id TEXT PRIMARY KEY,
+        area TEXT NOT NULL CHECK (area IN ('甘肃电信','安徽铁通')),
+        name TEXT NOT NULL,
+        archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0,1)),
+        created_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX uq_region_area_name ON region(area, name);
+      INSERT INTO region (id, area, name, archived, created_at)
+        SELECT lower(hex(randomblob(16))), area, region, 0, strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        FROM project WHERE region <> '' GROUP BY area, region;
+    `
   }
 ];

@@ -2698,6 +2698,68 @@ describe('往来单位管理', () => {
     expect(cps.find((c) => c.name === 'B公司')!.usageCount).toBe(2);
   });
 });
+describe('区域管理（地市字典）', () => {
+  const del = (id: string) => ctx.app.inject({ method: 'DELETE', url: `/api/regions/${id}` });
+  const get = async (url: string) => (await ctx.app.inject({ url })).json();
+  type R = { id: string; area: string; name: string; usageCount: number };
+  const list = async (area?: string) => (await ctx.app.inject({ url: `/api/regions${area ? `?area=${encodeURIComponent(area)}` : ''}` })).json() as R[];
+  const mk = async (area: string, name: string) => (await post('/api/regions', { area, name })).json() as R;
+  const mkProject = async (area: string, region: string, name: string) =>
+    (await post('/api/projects', { area, region, name, contractPrice: 100, qxReceived: 0, qxSubcontractFee: 0, chenPei: 0, qxProfit: 0 })).json() as { id: string };
+
+  it('按区域新增地市，列表按区域顺序 + 名称排序，可按区域筛选；空名、非法区域、同区域重名被拒，不同区域可同名', async () => {
+    await mk('安徽铁通', '合肥');
+    await mk('甘肃电信', '兰州');
+    await mk('甘肃电信', '天水');
+    await mk('安徽铁通', '天水'); // 不同区域可同名
+    expect((await list()).map((r) => `${r.area}/${r.name}`)).toEqual(['甘肃电信/兰州', '甘肃电信/天水', '安徽铁通/合肥', '安徽铁通/天水']);
+    expect((await list('安徽铁通')).map((r) => r.name)).toEqual(['合肥', '天水']);
+
+    expect((await post('/api/regions', { area: '甘肃电信', name: '天水' })).statusCode).toBe(409);
+    expect((await post('/api/regions', { area: '甘肃电信', name: '  ' })).statusCode).toBe(400);
+    expect((await post('/api/regions', { area: '别处', name: '某地' })).statusCode).toBe(400);
+    expect((await ctx.app.inject({ url: '/api/regions?area=别处' })).statusCode).toBe(400);
+  });
+
+  it('重命名：同步更新同区域下使用该地市的项目，不影响其他区域；重名 409；不存在 404', async () => {
+    const lz = await mk('甘肃电信', '兰州');
+    await mk('甘肃电信', '天水');
+    await mk('安徽铁通', '兰州');
+    const p1 = await mkProject('甘肃电信', '兰州', '甘肃项目');
+    const p2 = await mkProject('安徽铁通', '兰州', '安徽项目');
+
+    expect((await list('甘肃电信')).find((r) => r.id === lz.id)!.usageCount).toBe(1);
+    const res = await patchJson(`/api/regions/${lz.id}`, { name: '兰州市' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ name: '兰州市', updatedProjects: 1 });
+    expect(((await get(`/api/projects/${p1.id}`)) as { region: string }).region).toBe('兰州市');
+    expect(((await get(`/api/projects/${p2.id}`)) as { region: string }).region).toBe('兰州'); // 另一区域不受影响
+
+    expect((await patchJson(`/api/regions/${lz.id}`, { name: '天水' })).statusCode).toBe(409);
+    expect((await patchJson(`/api/regions/${lz.id}`, { name: ' ' })).statusCode).toBe(400);
+    expect((await patchJson('/api/regions/nope', { name: 'x' })).statusCode).toBe(404);
+  });
+
+  it('归档式删除：项目上的地市文本不变，写审计；之后可重新新增（恢复原记录）', async () => {
+    const lz = await mk('甘肃电信', '兰州');
+    const p = await mkProject('甘肃电信', '兰州', '甘肃项目');
+
+    const res = await del(lz.id);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ usedByProjects: 1 });
+    expect(await list()).toEqual([]);
+    expect(((await get(`/api/projects/${p.id}`)) as { region: string }).region).toBe('兰州');
+    expect((await del(lz.id)).statusCode).toBe(404);
+
+    const again = await mk('甘肃电信', '兰州');
+    expect(again.id).toBe(lz.id);
+    expect(ctx.db.prepare("SELECT action FROM audit_log WHERE entity='region' AND entity_id=? ORDER BY created_at, rowid").all(lz.id)).toEqual([
+      { action: 'create' },
+      { action: 'delete' },
+      { action: 'restore' }
+    ]);
+  });
+});
 describe('支出分类管理', () => {
   const cats = async () =>
     (await ctx.app.inject({ url: '/api/categories' })).json() as Array<{ id: string; name: string; kind: string; builtin: boolean }>;

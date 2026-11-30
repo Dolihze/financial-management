@@ -245,6 +245,15 @@ export const DEFAULT_PROJECT_AREA: ProjectArea = PROJECT_AREAS[0];
 export const PROJECT_AREA_KEYS = { 甘肃电信: 'gansu', 安徽铁通: 'anhui' } as const satisfies Record<ProjectArea, string>;
 export type ProjectAreaKey = (typeof PROJECT_AREA_KEYS)[ProjectArea];
 
+/** 地市字典项：按区域维护，项目的 region（地市）从这里选择（项目里仍存名称文本） */
+export interface Region {
+  id: string;
+  area: ProjectArea;
+  name: string;
+  /** 被多少个未归档项目使用（仅列表接口返回；按「同区域 + 同名称」统计） */
+  usageCount?: number;
+}
+
 /** 项目三个会入账的「是/否」字段（qx_received 对应「上海院已支付」，收入，金额取企信实收），对应的记账方向与金额列 */
 export const PROJECT_POSTING_KINDS = ['qx_received', 'paid_subcontractor', 'paid_chen_pei'] as const;
 export type ProjectPostingKind = (typeof PROJECT_POSTING_KINDS)[number];

@@ -272,8 +272,8 @@ async function load() {
   project.value = null;
   accountId.value = '';
   try {
-    const [p, accs, cons, regions, openBatches] = await Promise.all([
-      api.projects.get(id.value), api.accounts.list(), api.contracts.list(), api.projects.regions(), api.batches.list(false)
+    const [p, accs, cons, regionList, openBatches] = await Promise.all([
+      api.projects.get(id.value), api.accounts.list(), api.contracts.list(), api.regions.list(), api.batches.list(false)
     ]);
     project.value = p;
     accounts.value = accs;
@@ -281,7 +281,8 @@ async function load() {
     // 甘肃电信的项目不能放进安徽铁通的合同（后端也会拒绝）
     const openIds = new Set(openBatches.map((b) => b.id));
     contracts.value = cons.filter((c) => openIds.has(c.batchId) && c.area === p.area);
-    regionOptions.value = regions;
+    // 地市下拉：「设置 → 区域管理」里该项目所属区域的地市字典
+    regionOptions.value = regionList.filter((r) => r.area === p.area).map((r) => r.name);
     fillForm(p);
     formRef.value?.clearValidate();
   } catch (e) {
@@ -360,7 +361,7 @@ async function save() {
     fillForm(project.value);
     // 入账/回退会改变账户余额，刷新账户列表供下次选择
     accounts.value = await api.accounts.list();
-    regionOptions.value = await api.projects.regions();
+    regionOptions.value = (await api.regions.list(project.value.area)).map((r) => r.name);
     const after = project.value.postedKinds;
     const posted = after.filter((k) => !before.includes(k));
     const reverted = before.filter((k) => !after.includes(k));
@@ -450,10 +451,8 @@ function calculate() {
             v-model="form.region"
             class="short-input"
             filterable
-            allow-create
-            default-first-option
             clearable
-            placeholder="请选择或输入地市"
+            placeholder="请选择地市（可在 设置 → 区域管理 中维护）"
           >
             <el-option v-for="r in regionChoices" :key="r" :value="r" :label="r" />
           </el-select>

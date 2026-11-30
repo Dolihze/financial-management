@@ -122,6 +122,8 @@ const moneyRule = (label: string) => ({
   trigger: 'blur'
 });
 const rules: FormRules<FormState> = {
+  // 地市必填：从「设置 → 区域管理」的字典里选
+  region: [{ required: true, whitespace: true, message: '请选择地市', trigger: 'change' }],
   name: [{ required: true, whitespace: true, message: '请输入项目名称', trigger: 'blur' }],
   // 合同价必填：不能为空（金额格式校验同其他金额）
   contractPrice: [{ required: true, whitespace: true, message: '请输入合同价', trigger: 'blur' }, moneyRule('合同价')],
@@ -131,15 +133,15 @@ const rules: FormRules<FormState> = {
   qxProfit: [moneyRule('企信利润')]
 };
 
-// ---------- 地市下拉：从已有地市中选择 ----------
+// ---------- 地市下拉：从「设置 → 区域管理」维护的当前区域地市字典中选择 ----------
 const regionOptions = ref<string[]>([]);
-/** 编辑时当前地市即使不在已有列表里（如已被归档的来源）也要能显示 */
+/** 编辑时当前地市即使不在字典里（如已从字典删除）也要能显示 */
 const regionChoices = computed(() =>
   form.region && !regionOptions.value.includes(form.region) ? [...regionOptions.value, form.region] : regionOptions.value
 );
 async function loadRegions() {
   try {
-    regionOptions.value = await api.projects.regions();
+    regionOptions.value = (await api.regions.list(area.value)).map((r) => r.name);
   } catch (e) {
     ElMessage.error(errorMessage(e));
   }
@@ -390,7 +392,7 @@ onMounted(load);
     >
       <el-form ref="formRef" :model="form" :rules="rules" label-width="190px" class="nowrap-label" @submit.prevent>
         <el-form-item label="地市" prop="region">
-          <el-select v-model="form.region" class="money-input" filterable clearable placeholder="请从已有地市中选择">
+          <el-select v-model="form.region" class="money-input" filterable clearable placeholder="请选择地市（可在 设置 → 区域管理 中维护）">
             <el-option v-for="r in regionChoices" :key="r" :value="r" :label="r" />
           </el-select>
         </el-form-item>

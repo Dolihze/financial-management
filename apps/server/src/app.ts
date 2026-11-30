@@ -13,6 +13,7 @@ import { registerCounterpartyRoutes } from './routes/counterparties';
 import { registerImportRoutes } from './routes/imports';
 import { registerOverviewRoutes } from './routes/overview';
 import { registerProjectRoutes } from './routes/projects';
+import { registerRegionRoutes } from './routes/regions';
 import { registerTransactionRoutes } from './routes/transactions';
 import { AccountService } from './services/accountService';
 import { AttachmentService } from './services/attachmentService';
@@ -23,6 +24,7 @@ import { CounterpartyService } from './services/counterpartyService';
 import { ImportService } from './services/importService';
 import { OverviewService } from './services/overviewService';
 import { ProjectService } from './services/projectService';
+import { RegionService } from './services/regionService';
 import { TransactionService } from './services/transactionService';
 import { AppError } from './utils';
 
@@ -37,6 +39,7 @@ export interface Services {
   imports: ImportService;
   overview: OverviewService;
   projects: ProjectService;
+  regions: RegionService;
 }
 
 export interface BuiltApp {
@@ -58,7 +61,8 @@ export async function buildApp(config: AppConfig, opts: { logger?: boolean } = {
     transactions: new TransactionService(db, config.deviceId, attachmentsDir),
     imports: new ImportService(db, config.deviceId, attachmentsDir),
     overview: new OverviewService(db, config.deviceId),
-    projects: new ProjectService(db, config.deviceId, attachmentsDir)
+    projects: new ProjectService(db, config.deviceId, attachmentsDir),
+    regions: new RegionService(db, config.deviceId)
   };
   services.categories.seedDefaults();
 
@@ -96,6 +100,7 @@ export async function buildApp(config: AppConfig, opts: { logger?: boolean } = {
   registerOverviewRoutes(app, services);
   registerProjectRoutes(app, services);
   registerContractRoutes(app, services);
+  registerRegionRoutes(app, services);
 
   app.addHook('onClose', async () => {
     db.close();

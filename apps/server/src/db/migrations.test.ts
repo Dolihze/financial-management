@@ -38,7 +38,7 @@ describe('数据库初始 schema（迁移已压平为单个 v1）', () => {
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>).map((t) => t.name).sort();
     expect(tables).toEqual([
       'account', 'audit_log', 'batch', 'batch_attachment', 'category', 'contract', 'counterparty',
-      'import_batch', 'project', 'project_posting', 'schema_migrations', 'tx', 'tx_attachment', 'tx_line'
+      'import_batch', 'project', 'project_posting', 'region', 'schema_migrations', 'tx', 'tx_attachment', 'tx_line'
     ]);
     db.close();
   });
@@ -276,6 +276,42 @@ describe('已有数据库自动升级（以后改字段不需要删库重建）'
     expect(() => ins('b5', '甘肃电信', 7)).toThrow(); // 同一区域内仍唯一
     expect(() => ins('b6', '安徽铁通', 7)).toThrow();
     expect(() => ins('b7', '别处', 1)).toThrow(); // 区域只能是两个值
+    db.close();
+  });
+
+  it('v5 -> v6：新增地市字典 region，用已有项目的（区域, 地市）去重回填，项目数据不丢；同区域内名称唯一', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fm-upgrade-v6-'));
+    dirs.push(dir);
+    const path = join(dir, 'finance.db');
+
+    const old = new Database(path);
+    old.pragma('journal_mode = WAL');
+    old.pragma('foreign_keys = ON');
+    old.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)');
+    for (const m of migrations.filter((x) => x.version <= 5)) {
+      old.exec(m.sql);
+      old.prepare('INSERT INTO schema_migrations VALUES (?,?,?)').run(m.version, m.name, NOW);
+    }
+    const insP = (id: string, area: string, region: string) =>
+      old.prepare(`INSERT INTO project (id,contract_no,area,region,name,archived,created_at,updated_at,device_id) VALUES (?,'',?,?,?,0,?,?,'d')`).run(id, area, region, `项目${id}`, NOW, NOW);
+    insP('p1', '甘肃电信', '天水');
+    insP('p2', '甘肃电信', '天水'); // 同区域同地市只回填一条
+    insP('p3', '安徽铁通', '天水'); // 不同区域的同名地市各一条
+    insP('p4', '甘肃电信', ''); // 空地市不回填
+    old.close();
+
+    const db = openDatabase(path);
+    expect(db.prepare('SELECT area, name, archived FROM region ORDER BY area, name').all()).toEqual([
+      { area: '安徽铁通', name: '天水', archived: 0 },
+      { area: '甘肃电信', name: '天水', archived: 0 }
+    ]);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM project').get()).toEqual({ n: 4 }); // 项目不丢
+    const ins = (id: string, area: string, name: string) =>
+      db.prepare('INSERT INTO region (id,area,name,created_at) VALUES (?,?,?,?)').run(id, area, name, NOW);
+    expect(() => ins('r1', '甘肃电信', '兰州')).not.toThrow();
+    expect(() => ins('r2', '甘肃电信', '兰州')).toThrow(); // 同区域内唯一
+    expect(() => ins('r3', '安徽铁通', '兰州')).not.toThrow();
+    expect(() => ins('r4', '别处', '兰州')).toThrow(); // 区域只能是两个值
     db.close();
   });
 

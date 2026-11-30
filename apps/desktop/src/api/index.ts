@@ -19,6 +19,7 @@ import type {
   ProjectArea,
   ProjectImportPreview,
   ProjectImportResult,
+  Region,
   Transaction,
   TransactionAttachment,
   UpdateContractInput,
@@ -77,6 +78,16 @@ export const api = {
     create: (body: { name: string; kind: 'income' | 'expense' }) => post<Category>('/api/categories', body),
     update: (id: string, body: { name: string }) => patch<Category>(`/api/categories/${id}`, body),
     remove: (id: string) => del<{ movedTransactions: number }>(`/api/categories/${id}`)
+  },
+
+  /** 区域管理：按区域维护的地市字典（区域本身固定） */
+  regions: {
+    list: (area?: ProjectArea) => get<Region[]>(area ? `/api/regions?area=${encodeURIComponent(area)}` : '/api/regions'),
+    create: (body: { area: ProjectArea; name: string }) => post<Region>('/api/regions', body),
+    /** 重命名：后端同步更新同区域下使用该地市的项目 */
+    update: (id: string, body: { name: string }) => patch<Region & { updatedProjects: number }>(`/api/regions/${id}`, body),
+    /** 归档式删除：项目上已有的地市文本不变 */
+    remove: (id: string) => del<{ usedByProjects: number }>(`/api/regions/${id}`)
   },
 
   counterparties: {
@@ -152,7 +163,7 @@ export const api = {
       const qs = q.toString();
       return get<Project[]>(qs ? `/api/projects?${qs}` : '/api/projects');
     },
-    /** 已有的地市（去重），供下拉选择 */
+    /** 项目里已出现过的地市（去重）。项目表单的地市下拉改用 api.regions.list(area)（区域管理里维护的字典） */
     regions: () => get<string[]>('/api/projects/regions'),
     get: (id: string) => get<Project>(`/api/projects/${id}`),
     /** 新建项目：不归属合同（出现在未结算项目表）、上海院已支付 = 否 */

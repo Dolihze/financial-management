@@ -87,12 +87,21 @@ const menus: MenuItem[] = [
   { path: '/overview', title: '总览', icon: 'DataBoard' },
   { path: '/projects', title: '项目管理', icon: 'Briefcase', children: projectAreaMenus },
   { path: '/transactions', title: '记账流水', icon: 'Tickets' },
-  { path: '/accounts', title: '账户管理', icon: 'Wallet' },
-  { path: '/import', title: 'Excel 导入', icon: 'Upload' }
+  { path: '/import', title: 'Excel 导入', icon: 'Upload' },
+  // 「设置」放在最下面：账户管理、区域管理（维护区域下的地市字典）
+  {
+    path: '/settings',
+    title: '设置',
+    icon: 'Setting',
+    children: [
+      { path: '/settings/accounts', title: '账户管理' },
+      { path: '/settings/regions', title: '区域管理' }
+    ]
+  }
 ];
 
-/** 展开的菜单：项目管理 + 两个区域 */
-const openeds = ['/projects', ...projectAreaMenus.map((m) => m.path)];
+/** 展开的菜单：项目管理 + 两个区域 + 设置 */
+const openeds = ['/projects', ...projectAreaMenus.map((m) => m.path), '/settings'];
 
 /**
  * 当前高亮的菜单 index。项目页（批次 / 合同 / 项目层级页共用一个菜单项）由 meta.menuKind + 路径里的区域标识合成，

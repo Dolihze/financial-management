@@ -77,7 +77,12 @@ export const router = createRouter({
       meta: { title: '项目进度', menuKind: 'archive', sealed: true }
     },
     { path: '/transactions', name: 'transactions', component: () => import('@/views/TransactionsView.vue'), meta: { title: '记账流水' } },
-    { path: '/accounts', name: 'accounts', component: () => import('@/views/AccountsView.vue'), meta: { title: '账户管理' } },
-    { path: '/import', name: 'import', component: () => import('@/views/ImportView.vue'), meta: { title: 'Excel 导入' } }
+    { path: '/import', name: 'import', component: () => import('@/views/ImportView.vue'), meta: { title: 'Excel 导入' } },
+    // 「设置」菜单：账户管理、区域管理都归在它下面（菜单 index 即路径，/settings 本身只是分组，不是页面）
+    { path: '/settings', redirect: '/settings/accounts' },
+    { path: '/settings/accounts', name: 'accounts', component: () => import('@/views/AccountsView.vue'), meta: { title: '账户管理' } },
+    { path: '/settings/regions', name: 'regions', component: () => import('@/views/RegionsView.vue'), meta: { title: '区域管理' } },
+    // 兼容旧路径
+    { path: '/accounts', redirect: '/settings/accounts' }
   ]
 });

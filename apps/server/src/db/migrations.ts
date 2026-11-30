@@ -241,5 +241,16 @@ export const migrations: Migration[] = [
       -- 项目「区域」：仅支持 甘肃电信 / 安徽铁通。已有项目全部是甘肃电信（列默认值即回填值）
       ALTER TABLE project ADD COLUMN area TEXT NOT NULL DEFAULT '甘肃电信' CHECK (area IN ('甘肃电信','安徽铁通'));
     `
+  },
+  {
+    version: 5,
+    name: 'batch_area',
+    sql: `
+      -- 批次「区域」：批次归属单一区域。甘肃电信的批次用批次号（第N批），安徽铁通的批次用年份（batch_no 里存年份，如 2009）。
+      -- 已有批次全部是甘肃电信（列默认值即回填值）。批次号唯一性改为「同一区域内唯一」，所以两个区域的 batch_no 互不冲突
+      ALTER TABLE batch ADD COLUMN area TEXT NOT NULL DEFAULT '甘肃电信' CHECK (area IN ('甘肃电信','安徽铁通'));
+      DROP INDEX uq_batch_no;
+      CREATE UNIQUE INDEX uq_batch_area_no ON batch(area, batch_no) WHERE archived = 0;
+    `
   }
 ];

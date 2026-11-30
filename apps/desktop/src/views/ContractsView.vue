@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Batch, Contract, Project } from '@fm/shared';
+import { batchTitleOf, type Batch, type Contract, type Project } from '@fm/shared';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -17,7 +17,7 @@ import { useProjectRoutes } from '@/utils/projectRoutes';
  */
 const router = useRouter();
 const route = useRoute();
-const { sealed, names, rootLabel } = useProjectRoutes();
+const { sealed, area, names, rootLabel, areaCrumb, withArea } = useProjectRoutes();
 const batchId = computed(() => route.params.batchId as string);
 const batch = ref<Batch | null>(null);
 /** 全部批次：「编辑」弹框里的所属批次下拉 */
@@ -25,9 +25,10 @@ const allBatches = ref<Batch[]>([]);
 const contracts = ref<Contract[]>([]);
 const loading = ref(false);
 
-const batchTitle = computed(() => (!batch.value ? '' : batch.value.batchNo === 0 ? '未分批' : `第 ${batch.value.batchNo} 批`));
+const batchTitle = computed(() => (!batch.value ? '' : batchTitleOf(batch.value.area, batch.value.batchNo)));
 const crumbs = computed(() => [
-  { label: rootLabel.value, to: { name: names.value.batches } },
+  areaCrumb.value,
+  { label: rootLabel.value, to: { name: names.value.batches, params: withArea() } },
   { label: batchTitle.value || '…' }
 ]);
 
@@ -35,12 +36,22 @@ async function load() {
   loading.value = true;
   try {
     // 批次不存在（被删除/链接过期）时后端返回 404，提示后回到批次管理
-    // 「所属批次」下拉只列正在结算中的批次：存档批次只读，合同不能移进去
-    const [b, list, bs] = await Promise.all([api.batches.get(batchId.value), api.contracts.list(batchId.value), api.batches.list(false)]);
+    // 「所属批次」下拉只列当前区域、正在结算中的批次：存档批次只读，合同也不能移到另一区域的批次
+    const [b, list, bs] = await Promise.all([
+      api.batches.get(batchId.value),
+      api.contracts.list(batchId.value),
+      api.batches.list(false, area.value)
+    ]);
+    // 链接里的区域与批次实际所属区域不一致（如手改地址栏）：回到该区域的批次列表
+    if (b.area !== area.value) {
+      ElMessage.warning(`该批次属于${b.area}`);
+      router.replace({ name: names.value.batches, params: withArea() });
+      return;
+    }
     // 批次的存档状态与当前页不一致（如在另一处被存档 / 取消存档后用旧链接打开）：回到对应的批次列表
     if ((b.sealedAt !== null) !== sealed.value) {
       ElMessage.warning(sealed.value ? '该批次已不在存档中' : '该批次已存档');
-      router.replace({ name: sealed.value ? 'archive-batches' : 'batches' });
+      router.replace({ name: sealed.value ? 'archive-batches' : 'batches', params: withArea() });
       return;
     }
     batch.value = b;
@@ -48,7 +59,7 @@ async function load() {
     allBatches.value = bs;
   } catch (e) {
     ElMessage.error(errorMessage(e));
-    router.replace({ name: names.value.batches });
+    router.replace({ name: names.value.batches, params: withArea() });
   } finally {
     loading.value = false;
   }
@@ -92,13 +103,13 @@ const rowIndex = (i: number) => (currentPage.value - 1) * pageSize.value + i + 1
 // ---------- 跳转 ----------
 /** 点合同编号：进入该合同的项目进度 */
 function openProgress(c: Contract) {
-  router.push({ name: names.value.projects, params: { batchId: batchId.value, contractId: c.id } });
+  router.push({ name: names.value.projects, params: withArea({ batchId: batchId.value, contractId: c.id }) });
 }
 
 // ---------- 编辑合同：改「所属批次」「合同编号」和「备注」 ----------
 const MAX_NOTE = 200;
 const edit = reactive({ visible: false, saving: false, contract: null as Contract | null, batchId: '', contractNo: '', note: '' });
-const batchLabel = (b: Batch) => (b.batchNo === 0 ? '未分批' : `第 ${b.batchNo} 批`);
+const batchLabel = (b: Batch) => batchTitleOf(b.area, b.batchNo);
 const editNoError = computed(() => {
   const v = edit.contractNo.trim();
   if (!v) return '请输入合同编号';
@@ -192,8 +203,8 @@ async function openCreate() {
   selectedIds.value = [];
   for (const k of Object.keys(prices)) delete prices[k];
   try {
-    // 未结算项目 = 尚未归入合同的项目
-    unsettled.value = await api.projects.list({ settled: false });
+    // 未结算项目 = 尚未归入合同的项目；只列当前区域的，与本页展示的区域一致
+    unsettled.value = await api.projects.list({ settled: false, area: area.value });
   } catch (e) {
     ElMessage.error(errorMessage(e));
   } finally {

@@ -19,6 +19,7 @@ import type { Db } from '../db/database';
 import { AppError, newId, nowIso } from '../utils';
 import { writeAudit } from './audit';
 import { MAX_BATCH_NO, UNBATCHED_NO } from './batchService';
+import { batchTitleOf, MAX_BATCH_YEAR, MIN_BATCH_YEAR } from '@fm/shared';
 import { CategoryService, PROJECT_INCOME_CATEGORY_NAME } from './categoryService';
 import { assertContractWritable, assertProjectWritable } from './sealGuard';
 import { TransactionService } from './transactionService';
@@ -104,9 +105,12 @@ export interface ParsedProjectRow {
   contractNo: string | null;
   /**
    * Excel「批次」列：undefined = 没有这一列；null = 有这一列但单元格为空。
+   * 甘肃电信 = 批次号；安徽铁通 = 年份（解析时已按该行的区域校验过）。
    * 只用于「新建合同」时决定合同归属的批次；已存在合同的批次不会被改动。
    */
   batchNo: number | null | undefined;
+  /** 该行用来决定批次区域的区域：Excel「区域」列 > 已有项目当前区域 > 默认甘肃电信 */
+  batchArea: ProjectArea;
   /** Excel「区域」列：null = 没有这一列；单元格为空（有这一列）按默认「甘肃电信」处理，已在解析时转换 */
   area: ProjectArea | null;
   region: string | null;
@@ -151,19 +155,33 @@ function parseMoney(v: ExcelJS.CellValue, label: string): number {
 }
 
 /**
- * 批次：Excel 里写作「第15批」，导入后只保留数字 15（批次号）。
- * 接受「第15批」「15」（含数字单元格、首尾/中间空白）；空值返回 null；其他写法报错，不做猜测。
+ * 批次列：甘肃电信写作「第15批」，导入后只保留数字 15（批次号）；安徽铁通写作「2009年」，导入后只保留年份 2009。
+ * 也接受纯数字（含数字单元格、首尾/中间空白）；空值返回 null；其他写法报错，不做猜测。
+ * 这里只负责把文本拆成数字；数字合不合法（批次号范围 / 年份范围）取决于该行的区域，由 validateBatchNo 校验。
+ * 写法与区域不符（安徽铁通写「第N批」、甘肃电信写「N年」）也由 validateBatchNo 报错。
  */
-function parseBatchNo(v: ExcelJS.CellValue): number | null {
+function parseBatchCell(v: ExcelJS.CellValue): { n: number; kind: 'batch' | 'year' | 'plain'; raw: string } | null {
   const raw = typeof v === 'number' ? String(v) : cellText(v);
   const text = raw.replace(/\s+/g, '');
   if (text === '') return null;
-  const m = /^(?:第(\d+)批|(\d+))$/.exec(text);
-  if (!m) throw new Error(`批次格式无法识别: ${raw}（应为「第15批」或数字 15）`);
-  const n = Number(m[1] ?? m[2]);
-  if (!Number.isSafeInteger(n) || n > MAX_BATCH_NO) throw new Error(`批次号超出范围: ${raw}`);
-  if (n < 1) throw new Error(`批次号必须从 1 开始: ${raw}`); // 0 号保留给「未分批」兜底批次
-  return n;
+  const m = /^(?:第(\d+)批|(\d+)年|(\d+))$/.exec(text);
+  if (!m) throw new Error(`批次格式无法识别: ${raw}（甘肃电信应为「第15批」或数字 15，安徽铁通应为「2009年」或数字 2009）`);
+  const n = Number(m[1] ?? m[2] ?? m[3]);
+  if (!Number.isSafeInteger(n)) throw new Error(`批次号超出范围: ${raw}`);
+  return { n, kind: m[1] !== undefined ? 'batch' : m[2] !== undefined ? 'year' : 'plain', raw };
+}
+
+/** 按区域校验批次列：甘肃电信 = 批次号 1 ~ MAX_BATCH_NO；安徽铁通 = 年份 MIN ~ MAX_BATCH_YEAR。返回批次号（安徽铁通为年份） */
+function validateBatchNo(area: ProjectArea, p: { n: number; kind: 'batch' | 'year' | 'plain'; raw: string }): number {
+  if (area === '安徽铁通') {
+    if (p.kind === 'batch') throw new Error(`安徽铁通的批次是年份（如「2009年」），不能写成「${p.raw}」`);
+    if (p.n < MIN_BATCH_YEAR || p.n > MAX_BATCH_YEAR) throw new Error(`年份必须是 ${MIN_BATCH_YEAR} ~ ${MAX_BATCH_YEAR}: ${p.raw}`);
+    return p.n;
+  }
+  if (p.kind === 'year') throw new Error(`甘肃电信的批次是批次号（如「第15批」），不能写成「${p.raw}」`);
+  if (p.n > MAX_BATCH_NO) throw new Error(`批次号超出范围: ${p.raw}`);
+  if (p.n < 1) throw new Error(`批次号必须从 1 开始: ${p.raw}`); // 0 号保留给「未分批」兜底批次
+  return p.n;
 }
 
 /** 「是否」字段：只有明确写「是」才为真，其他任何内容（含空）一律按「否」 */
@@ -207,7 +225,7 @@ export class ProjectService {
    * - 传 contractId 时只返回该合同下的项目（合同必须存在）；
    * - 传 settled 时按合同筛选：true = 已结算项目表（已归入合同），false = 未结算项目表（未归入合同）。
    */
-  list(contractId?: string, settled?: boolean): Project[] {
+  list(contractId?: string, settled?: boolean, area?: ProjectArea): Project[] {
     if (contractId !== undefined) {
       const hit = this.db.prepare('SELECT 1 FROM contract WHERE id = ? AND archived = 0').get(contractId);
       if (!hit) throw new AppError('合同不存在', 404, 'NOT_FOUND');
@@ -219,6 +237,10 @@ export class ProjectService {
       args.push(contractId);
     }
     if (settled !== undefined) where.push(settled ? 'contract_id IS NOT NULL' : 'contract_id IS NULL');
+    if (area !== undefined) {
+      where.push('area = ?');
+      args.push(area);
+    }
     const rows = this.db
       .prepare(`SELECT * FROM project WHERE ${where.join(' AND ')} ORDER BY created_at DESC, rowid DESC`)
       .all(...args) as ProjectRow[];
@@ -346,6 +368,21 @@ export class ProjectService {
     const clash = this.db.prepare('SELECT 1 FROM project WHERE name = ? AND archived = 0 AND id <> ?').get(name, id);
     if (clash) throw new AppError(`项目名称「${name}」已存在，请换一个名称`, 409, 'DUPLICATE_NAME');
 
+    // 区域严格一致：项目的区域必须与所在合同的批次区域相同。已归入合同的项目不能把区域改成与批次不同的值
+    const newArea = input.area ?? current.area;
+    if (current.contractId && newArea !== current.area) {
+      const own = this.db
+        .prepare('SELECT b.area FROM contract c JOIN batch b ON b.id = c.batch_id WHERE c.id = ?')
+        .get(current.contractId) as { area: ProjectArea } | undefined;
+      if (own && own.area !== newArea) {
+        throw new AppError(
+          `项目所在合同属于${own.area}的批次，不能把区域改成${newArea}。请先把项目移出合同或换到${newArea}的合同`,
+          409,
+          'AREA_MISMATCH'
+        );
+      }
+    }
+
     // 换合同：只能换到已有的未归档合同；批次号随新合同派生。不支持通过此接口把未归合同的项目归入合同、或移出合同。
     let moveTo: { id: string; contractNo: string; batchNo: number | null } | null = null;
     if (input.contractId !== undefined && input.contractId !== current.contractId) {
@@ -354,12 +391,15 @@ export class ProjectService {
       }
       const c = this.db
         .prepare(
-          `SELECT c.id, c.contract_no AS contractNo, b.batch_no AS batchNo
+          `SELECT c.id, c.contract_no AS contractNo, b.batch_no AS batchNo, b.area AS area
            FROM contract c JOIN batch b ON b.id = c.batch_id WHERE c.id = ? AND c.archived = 0`
         )
-        .get(input.contractId) as { id: string; contractNo: string; batchNo: number } | undefined;
+        .get(input.contractId) as { id: string; contractNo: string; batchNo: number; area: ProjectArea } | undefined;
       if (!c) throw new AppError('所选合同不存在', 404, 'NOT_FOUND');
       assertContractWritable(this.db, c.id); // 也不能换到存档批次下的合同
+      if (c.area !== newArea) {
+        throw new AppError(`项目属于${newArea}，不能换到${c.area}的合同下`, 409, 'AREA_MISMATCH');
+      }
       moveTo = { id: c.id, contractNo: c.contractNo, batchNo: c.batchNo === UNBATCHED_NO ? null : c.batchNo };
     }
 
@@ -552,6 +592,9 @@ export class ProjectService {
     const errors: ImportRowError[] = [];
     const seen = new Map<string, number>(); // 项目名称 -> 首次出现的行号（项目名称是唯一键）
     let total = 0;
+    // 库里已有项目的区域（Excel 没有「区域」列时，批次列按它所在区域解释）
+    const existingArea = new Map<string, ProjectArea>();
+    const areaOfName = this.db.prepare('SELECT area FROM project WHERE name = ? AND archived = 0');
 
     ws.eachRow((excelRow, rowNumber) => {
       if (rowNumber <= 1) return; // 第 1 行表头
@@ -567,6 +610,8 @@ export class ProjectService {
         if (name.length > 100) throw new Error('项目名称不能超过 100 个字符');
         const dupRow = seen.get(name);
         if (dupRow !== undefined) throw new Error(`项目名称「${name}」与第 ${dupRow} 行重复`);
+        const hit = areaOfName.get(name) as { area: ProjectArea } | undefined;
+        if (hit) existingArea.set(name, hit.area);
 
         // 没有这一列 -> null / undefined（表示「不涉及」）；有这一列 -> 按单元格内容解析（空单元格也是明确的值）
         const text = (h: Header, max: number, label: string): string | null => {
@@ -586,13 +631,23 @@ export class ProjectService {
           return v as ProjectArea;
         };
 
+        const area = parseArea();
+        // 项目导入后的有效区域：Excel 区域列 > 已有项目当前区域 > 默认甘肃电信；批次列（批次号 / 年份）按它来解释
+        const batchArea = area ?? existingArea.get(name) ?? DEFAULT_PROJECT_AREA;
+        let batchNo: number | null | undefined;
+        if (has('批次')) {
+          const parsed = parseBatchCell(cell(excelRow, '批次'));
+          batchNo = parsed === null ? null : validateBatchNo(batchArea, parsed);
+        }
+
         rows.push({
           row: rowNumber,
           name,
           contractPrice: parseMoney(cell(excelRow, '合同价'), '合同价'),
           contractNo: text('合同编号', 50, '合同编号'),
-          batchNo: has('批次') ? parseBatchNo(cell(excelRow, '批次')) : undefined,
-          area: parseArea(),
+          batchNo,
+          batchArea,
+          area,
           region: text('地市', 50, '地市'),
           qxReceived: money('企信实收'),
           qxSubcontractFee: money('企信支付下家'),
@@ -609,6 +664,7 @@ export class ProjectService {
       }
     });
     this.checkPaidNeedsContract(rows, errors);
+    this.checkAreaConsistency(rows, errors);
     this.checkSealedBatches(rows, errors);
     return { rows, errors, total };
   }
@@ -623,37 +679,83 @@ export class ProjectService {
    */
   private checkSealedBatches(rows: ParsedProjectRow[], errors: ImportRowError[]): void {
     if (rows.length === 0) return;
-    const titleOf = (batchNo: number) => (batchNo === UNBATCHED_NO ? '未分批' : `第 ${batchNo} 批`);
     const existing = this.existingByName(rows.map((r) => r.name));
     const projectBatch = this.db.prepare(
-      `SELECT b.batch_no AS batchNo, b.sealed_at AS sealedAt FROM project p
+      `SELECT b.area AS area, b.batch_no AS batchNo, b.sealed_at AS sealedAt FROM project p
        JOIN contract c ON c.id = p.contract_id JOIN batch b ON b.id = c.batch_id WHERE p.id = ?`
     );
     const contractBatch = this.db.prepare(
-      `SELECT b.batch_no AS batchNo, b.sealed_at AS sealedAt FROM contract c
+      `SELECT b.area AS area, b.batch_no AS batchNo, b.sealed_at AS sealedAt FROM contract c
        JOIN batch b ON b.id = c.batch_id WHERE c.contract_no = ? AND c.archived = 0`
     );
-    const batchByNo = this.db.prepare('SELECT sealed_at AS sealedAt FROM batch WHERE batch_no = ? AND archived = 0');
-    type Hit = { batchNo: number; sealedAt: string | null } | undefined;
+    const batchByNo = this.db.prepare('SELECT sealed_at AS sealedAt FROM batch WHERE area = ? AND batch_no = ? AND archived = 0');
+    type Hit = { area: ProjectArea; batchNo: number; sealedAt: string | null } | undefined;
     for (const r of rows) {
       const reasons: string[] = [];
       const hit = existing.get(r.name);
       const cur = hit ? (projectBatch.get(hit.id) as Hit) : undefined;
-      if (cur?.sealedAt) reasons.push(`该项目目前在已存档的「${titleOf(cur.batchNo)}」里`);
+      if (cur?.sealedAt) reasons.push(`该项目目前在已存档的「${batchTitleOf(cur.area, cur.batchNo)}」里`);
 
       if (r.contractNo) {
         const c = contractBatch.get(r.contractNo) as Hit;
         if (c) {
-          if (c.sealedAt) reasons.push(`合同编号「${r.contractNo}」属于已存档的「${titleOf(c.batchNo)}」`);
+          if (c.sealedAt) reasons.push(`合同编号「${r.contractNo}」属于已存档的「${batchTitleOf(c.area, c.batchNo)}」`);
         } else {
           // 新合同：落在 Excel 批次列指定的批次（没填 = 未分批）；该批次已存档则不能往里创建
           const no = r.batchNo ?? UNBATCHED_NO;
-          const target = batchByNo.get(no) as { sealedAt: string | null } | undefined;
-          if (target?.sealedAt) reasons.push(`新合同「${r.contractNo}」将创建在已存档的「${titleOf(no)}」里`);
+          const target = batchByNo.get(r.batchArea, no) as { sealedAt: string | null } | undefined;
+          if (target?.sealedAt) reasons.push(`新合同「${r.contractNo}」将创建在已存档的「${batchTitleOf(r.batchArea, no)}」里`);
         }
       }
       if (reasons.length > 0) {
         errors.push({ row: r.row, message: `项目「${r.name}」涉及存档批次，不能导入：${reasons.join('；')}。请先在「存档」页取消存档` });
+      }
+    }
+  }
+
+  /**
+   * 区域严格一致：导入后项目的区域必须与其所在合同的批次区域相同（甘肃电信的批次只放甘肃电信项目，安徽铁通同理）。
+   * - 已存在的合同：以合同所属批次的区域为准，项目区域不一致按行报错；
+   * - 新合同：区域由该行决定（批次也建在该区域下）；同一个新合同下的项目若区域不一致，按行报错；
+   * - 安徽铁通的新合同必须写年份：批次列为空会落到「未分批」，而安徽铁通没有「未分批」。
+   * 注意：错误信息里的行号是 Excel 的行号。
+   */
+  private checkAreaConsistency(rows: ParsedProjectRow[], errors: ImportRowError[]): void {
+    const existing = this.existingByName(rows.map((r) => r.name));
+    const find = this.db.prepare('SELECT area, contract_no, contract_id FROM project WHERE id = ?');
+    const contractArea = this.db.prepare(
+      'SELECT b.area AS area FROM contract c JOIN batch b ON b.id = c.batch_id WHERE c.contract_no = ? AND c.archived = 0'
+    );
+    const newContractArea = new Map<string, { area: ProjectArea; row: number }>();
+    for (const r of rows) {
+      const hit = existing.get(r.name);
+      const cur = hit ? (find.get(hit.id) as { area: ProjectArea; contract_no: string; contract_id: string | null }) : undefined;
+      const area = r.area ?? cur?.area ?? DEFAULT_PROJECT_AREA;
+      // 导入后项目所属的合同编号：有合同编号列按单元格；没有则已有项目沿用原合同
+      const contractNo = r.contractNo !== null ? r.contractNo : (cur?.contract_id ? cur.contract_no : '');
+      if (!contractNo) continue;
+      const own = contractArea.get(contractNo) as { area: ProjectArea } | undefined;
+      if (own) {
+        if (own.area !== area) {
+          errors.push({
+            row: r.row,
+            message: `项目「${r.name}」属于${area}，但合同「${contractNo}」属于${own.area}的批次：甘肃电信和安徽铁通的项目不能放在同一个合同里`
+          });
+        }
+        continue;
+      }
+      // 新合同
+      const prev = newContractArea.get(contractNo);
+      if (prev && prev.area !== area) {
+        errors.push({
+          row: r.row,
+          message: `合同「${contractNo}」下的项目区域不一致：第 ${prev.row} 行是${prev.area}，这一行是${area}`
+        });
+        continue;
+      }
+      if (!prev) newContractArea.set(contractNo, { area, row: r.row });
+      if (area === '安徽铁通' && r.batchNo == null) {
+        errors.push({ row: r.row, message: `安徽铁通的新合同「${contractNo}」必须填写批次（年份，如「2009年」）` });
       }
     }
   }
@@ -734,28 +836,29 @@ export class ProjectService {
                 qx_profit=?, sh_paid=?, paid_subcontractor=?, paid_chen_pei=?, note=?, updated_at=? WHERE id=?`
       );
       const currentRow = this.db.prepare('SELECT * FROM project WHERE id = ?');
-      // Excel 里的批次号 -> 批次 id：批次表里没有就自动创建（本批内同一批次号只创建一次）。
-      // 批次号 null（Excel 没填）-> 0 号「未分批」兜底批次
-      const batchIds = new Map<number, string>();
-      const findBatch = this.db.prepare('SELECT id FROM batch WHERE batch_no = ? AND archived = 0');
+      // Excel 里的批次号（安徽铁通为年份）-> 批次 id：该区域的批次表里没有就自动创建（本批内同一区域同一批次号只创建一次）。
+      // 批次号 null（Excel 没填）-> 甘肃电信的 0 号「未分批」兜底批次（安徽铁通没有未分批，已在解析阶段拒绝）
+      const batchIds = new Map<string, string>();
+      const findBatch = this.db.prepare('SELECT id FROM batch WHERE area = ? AND batch_no = ? AND archived = 0');
       const insertBatch = this.db.prepare(
-        'INSERT INTO batch (id, batch_no, note, archived, created_at, updated_at, device_id) VALUES (?,?,?,0,?,?,?)'
+        'INSERT INTO batch (id, area, batch_no, note, archived, created_at, updated_at, device_id) VALUES (?,?,?,?,0,?,?,?)'
       );
-      const batchIdOf = (batchNo: number | null): string => {
+      const batchIdOf = (area: ProjectArea, batchNo: number | null): string => {
         const no = batchNo ?? UNBATCHED_NO;
-        const cached = batchIds.get(no);
+        const key = `${area}:${no}`;
+        const cached = batchIds.get(key);
         if (cached) return cached;
-        const hit = findBatch.get(no) as { id: string } | undefined;
+        const hit = findBatch.get(area, no) as { id: string } | undefined;
         let id = hit?.id;
         if (!id) {
           id = newId();
-          insertBatch.run(id, no, no === UNBATCHED_NO ? '未分批' : '', now, now, this.deviceId);
-          writeAudit(this.db, this.deviceId, 'batch', id, 'import_create', { fileName, batchNo: no });
+          insertBatch.run(id, area, no, no === UNBATCHED_NO ? '未分批' : '', now, now, this.deviceId);
+          writeAudit(this.db, this.deviceId, 'batch', id, 'import_create', { fileName, area, batchNo: no });
         }
-        batchIds.set(no, id);
+        batchIds.set(key, id);
         return id;
       };
-      // Excel 里的合同编号 -> 合同：合同表里没有就自动创建（本批内同一编号只创建一次），新合同归属该行 Excel 的批次；
+      // Excel 里的合同编号 -> 合同：合同表里没有就自动创建（本批内同一编号只创建一次），新合同归属该行 Excel 的批次（建在该行区域下）；
       // 已存在的合同保持原来所属的批次（批次以合同为准，不被 Excel 的批次列改动）
       const contracts = new Map<string, { id: string; batchNo: number }>();
       const findContract = this.db.prepare(
@@ -764,15 +867,17 @@ export class ProjectService {
       const insertContract = this.db.prepare(
         'INSERT INTO contract (id, contract_no, batch_id, archived, created_at, updated_at, device_id) VALUES (?,?,?,0,?,?,?)'
       );
-      const contractOf = (contractNo: string, excelBatchNo: number | null): { id: string; batchNo: number } | null => {
+      const contractOf = (contractNo: string, area: ProjectArea, excelBatchNo: number | null): { id: string; batchNo: number } | null => {
         if (!contractNo) return null;
         const cached = contracts.get(contractNo);
         if (cached) return cached;
         let found = findContract.get(contractNo) as { id: string; batchNo: number } | undefined;
         if (!found) {
           const id = newId();
-          insertContract.run(id, contractNo, batchIdOf(excelBatchNo), now, now, this.deviceId);
-          writeAudit(this.db, this.deviceId, 'contract', id, 'import_create', { fileName, contractNo, batchNo: excelBatchNo ?? UNBATCHED_NO });
+          insertContract.run(id, contractNo, batchIdOf(area, excelBatchNo), now, now, this.deviceId);
+          writeAudit(this.db, this.deviceId, 'contract', id, 'import_create', {
+            fileName, contractNo, area, batchNo: excelBatchNo ?? UNBATCHED_NO
+          });
           found = { id, batchNo: excelBatchNo ?? UNBATCHED_NO };
         }
         contracts.set(contractNo, found);
@@ -790,7 +895,7 @@ export class ProjectService {
           const pick = <T>(excel: T | null, current: T): T => (excel === null ? current : excel);
           // 合同归属：Excel 没有「合同编号」列时不动；有这一列则按单元格走（空 = 脱离合同）
           const contractNo = r.contractNo === null ? cur.contract_no : r.contractNo;
-          const contract = r.contractNo === null ? null : contractOf(r.contractNo, r.batchNo ?? null);
+          const contract = r.contractNo === null ? null : contractOf(r.contractNo, r.batchArea, r.batchNo ?? null);
           const contractId = r.contractNo === null ? cur.contract_id : (contract?.id ?? null);
           const money = [
             r.contractPrice,
@@ -818,7 +923,7 @@ export class ProjectService {
         } else {
           // 新增项目：Excel 里没有的列用默认值（文字空、金额 0、批次空、是否类为否）
           const contractNo = r.contractNo ?? '';
-          const contract = contractOf(contractNo, r.batchNo ?? null);
+          const contract = contractOf(contractNo, r.batchArea, r.batchNo ?? null);
           const contractId = contract?.id ?? null;
           const id = newId();
           const money = [r.contractPrice, r.qxReceived ?? 0, r.qxSubcontractFee ?? 0, r.chenPei ?? 0, r.qxProfit ?? 0] as const;

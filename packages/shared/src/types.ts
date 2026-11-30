@@ -241,6 +241,10 @@ export const PROJECT_AREAS = ['甘肃电信', '安徽铁通'] as const;
 export type ProjectArea = (typeof PROJECT_AREAS)[number];
 export const DEFAULT_PROJECT_AREA: ProjectArea = PROJECT_AREAS[0];
 
+/** 区域在 URL / 菜单里的英文标识（前端路由 /projects/:areaKey/...）与区域值一一对应 */
+export const PROJECT_AREA_KEYS = { 甘肃电信: 'gansu', 安徽铁通: 'anhui' } as const satisfies Record<ProjectArea, string>;
+export type ProjectAreaKey = (typeof PROJECT_AREA_KEYS)[ProjectArea];
+
 /** 项目三个会入账的「是/否」字段（qx_received 对应「上海院已支付」，收入，金额取企信实收），对应的记账方向与金额列 */
 export const PROJECT_POSTING_KINDS = ['qx_received', 'paid_subcontractor', 'paid_chen_pei'] as const;
 export type ProjectPostingKind = (typeof PROJECT_POSTING_KINDS)[number];
@@ -323,13 +327,28 @@ export interface BatchTotals {
   qxProfit: number;
 }
 
+/** 安徽铁通批次用「年份」代替批次号：合法范围（含）。年份存在 batchNo 字段里 */
+export const MIN_BATCH_YEAR = 1990;
+export const MAX_BATCH_YEAR = 2100;
+
+/** 批次标题：甘肃电信「第 N 批」（0 = 未分批）；安徽铁通「2009 年」 */
+export function batchTitleOf(area: ProjectArea, batchNo: number): string {
+  if (area === '安徽铁通') return `${batchNo} 年`;
+  return batchNo === 0 ? '未分批' : `第 ${batchNo} 批`;
+}
+
 /**
- * 批次：项目管理的第一层（批次 → 合同 → 项目）。批次号为正整数（>= 1），在未归档批次中唯一。
+ * 批次：项目管理的第一层（批次 → 合同 → 项目）。批次归属单一区域（area），在同一区域内批次号唯一。
+ * - 甘肃电信：用批次号（第 N 批），正整数（>= 1）；0 是迁移产生的「未分批」兜底批次。
+ * - 安徽铁通：不用批次号，用年份（如 2009），只存一个整数年份，存在 batchNo 字段里（范围见 MIN/MAX_BATCH_YEAR）。
  * 「删除」批次 = 归档，只有其下没有任何合同时才允许；不物理删除。
  * 存档（sealedAt 有值）与「删除」无关：存档的批次出现在左侧菜单「存档」页，整批只读；没有存档的在「正在结算中」。
  */
 export interface Batch extends BatchTotals {
   id: string;
+  /** 所属区域；批次、其下合同的项目都必须是同一区域 */
+  area: ProjectArea;
+  /** 甘肃电信 = 批次号；安徽铁通 = 年份 */
   batchNo: number;
   /** 备注，可为空字符串 */
   note: string;
@@ -351,6 +370,9 @@ export interface SealBatchesInput {
 
 /** 新增/修改批次 */
 export interface BatchInput {
+  /** 区域；新增时省略 = 甘肃电信；修改时不能改区域（传了不同的值会被拒绝） */
+  area?: ProjectArea;
+  /** 甘肃电信 = 批次号；安徽铁通 = 年份 */
   batchNo: number;
   note?: string;
 }
@@ -381,7 +403,9 @@ export interface Contract {
   id: string;
   /** 所属批次 id */
   batchId: string;
-  /** 所属批次号（0 表示迁移产生的「未分批」兜底批次） */
+  /** 所属批次的区域 */
+  area: ProjectArea;
+  /** 所属批次号（0 表示迁移产生的「未分批」兜底批次；安徽铁通的批次这里是年份） */
   batchNo: number;
   contractNo: string;
   /** 合同总价（分）= 其下项目合同价之和 */

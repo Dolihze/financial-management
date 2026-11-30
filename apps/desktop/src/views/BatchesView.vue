@@ -3,7 +3,7 @@
  * 项目管理第一层：批次管理。点击批次号进入该批次下的合同列表。
  * 支持新增批次、修改批次号/备注、删除批次（批次下还有合同时后端会拒绝）。
  */
-import type { Batch, BatchAttachment } from '@fm/shared';
+import { batchTitleOf, MAX_BATCH_YEAR, type Batch, type BatchAttachment } from '@fm/shared';
 import { ElMessage, ElMessageBox, type UploadFile, type UploadFiles, type UploadUserFile } from 'element-plus';
 import type { TableInstance } from 'element-plus';
 import { computed, nextTick, onMounted, reactive, ref } from 'vue';
@@ -20,7 +20,7 @@ import { useProjectRoutes } from '@/utils/projectRoutes';
  * 只提供「取消存档」；正在结算中页展示未存档的批次，用表格自带的勾选挑选批次，再点工具栏「存档」。
  */
 const router = useRouter();
-const { sealed, names, rootLabel } = useProjectRoutes();
+const { sealed, area, names, rootLabel, areaCrumb, withArea } = useProjectRoutes();
 const batches = ref<Batch[]>([]);
 const loading = ref(false);
 const tableRef = ref<TableInstance>();
@@ -28,7 +28,8 @@ const tableRef = ref<TableInstance>();
 async function load() {
   loading.value = true;
   try {
-    batches.value = await api.batches.list(sealed.value);
+    // 按当前区域看：汇总只统计该区域的项目，没有该区域项目的批次不显示
+    batches.value = await api.batches.list(sealed.value, area.value);
     // 数据刷新后，已不在列表里的批次（被删除 / 刚存档）不应继续留在勾选里
     const alive = new Set(batches.value.map((b) => b.id));
     picked.value = picked.value.filter((b) => alive.has(b.id));
@@ -45,12 +46,16 @@ const currentPage = ref(1);
 const pageRows = computed(() => batches.value.slice((currentPage.value - 1) * pageSize.value, currentPage.value * pageSize.value));
 const rowIndex = (i: number) => (currentPage.value - 1) * pageSize.value + i + 1;
 
-/** 迁移产生的「未分批」兜底批次（批次号 0）：展示为「未分批」，不能改号/删除 */
-const isUnbatched = (b: Batch) => b.batchNo === 0;
-const batchTitle = (b: Batch) => (isUnbatched(b) ? '未分批' : `第 ${b.batchNo} 批`);
+/** 迁移产生的「未分批」兜底批次（甘肃电信、批次号 0）：展示为「未分批」，不能改号/删除；安徽铁通没有这个批次 */
+const isUnbatched = (b: Batch) => b.area === '甘肃电信' && b.batchNo === 0;
+/** 甘肃电信「第 N 批」；安徽铁通「2009 年」 */
+const batchTitle = (b: Batch) => batchTitleOf(b.area, b.batchNo);
+/** 当前区域是否用年份代替批次号 */
+const byYear = computed(() => area.value === '安徽铁通');
+const noLabel = computed(() => (byYear.value ? '年份' : '批次号'));
 
 function openBatch(b: Batch) {
-  router.push({ name: names.value.contracts, params: { batchId: b.id } });
+  router.push({ name: names.value.contracts, params: withArea({ batchId: b.id }) });
 }
 
 // ---------- 存档：用表格勾选批次，没勾选时「存档」按钮置灰；点击后后端校验，通过才存档 ----------
@@ -113,7 +118,7 @@ async function unseal(b: Batch) {
 // ---------- 新增 / 编辑 ----------
 const dlg = reactive({ visible: false, saving: false, editing: null as Batch | null });
 const form = reactive({ batchNo: '', note: '' });
-const batchNoError = computed(() => (dlg.editing && isUnbatched(dlg.editing) ? null : validateBatchNo(form.batchNo)));
+const batchNoError = computed(() => (dlg.editing && isUnbatched(dlg.editing) ? null : validateBatchNo(form.batchNo, area.value)));
 
 /** 新增批次时选中的相关文件（批次保存成功后再逐个上传） */
 const pendingFiles = ref<UploadUserFile[]>([]);
@@ -145,9 +150,16 @@ function onFileChange(_file: UploadFile, files: UploadFiles) {
 
 function openCreate() {
   dlg.editing = null;
-  // 默认建议下一个批次号：当前最大批次号 + 1
-  const max = batches.value.reduce((m, b) => Math.max(m, b.batchNo), 0);
-  form.batchNo = String(max + 1);
+  // 甘肃电信：默认建议下一个批次号（当前最大批次号 + 1）；安徽铁通：默认建议当前年份的下一个未用年份
+  if (byYear.value) {
+    const used = new Set(batches.value.map((b) => b.batchNo));
+    let y = new Date().getFullYear();
+    while (used.has(y) && y < MAX_BATCH_YEAR) y += 1;
+    form.batchNo = String(y);
+  } else {
+    const max = batches.value.reduce((m, b) => Math.max(m, b.batchNo), 0);
+    form.batchNo = String(max + 1);
+  }
   form.note = '';
   pendingFiles.value = [];
   dlg.visible = true;
@@ -195,7 +207,7 @@ async function submit() {
     const editing = !!dlg.editing;
     const saved = dlg.editing
       ? await api.batches.update(dlg.editing.id, { batchNo, note: form.note.trim() })
-      : await api.batches.create({ batchNo, note: form.note.trim() });
+      : await api.batches.create({ area: area.value, batchNo, note: form.note.trim() });
     // 批次已经保存：之后文件上传失败不能当作「保存失败」，否则用户会重复新增。逐个上传，失败的单独提示
     const failed: string[] = [];
     for (const f of pendingFiles.value) {
@@ -297,7 +309,7 @@ onMounted(load);
 
 <template>
   <div>
-    <ProjectBreadcrumb :items="[{ label: rootLabel }]" />
+    <ProjectBreadcrumb :items="[areaCrumb, { label: rootLabel }]" />
 
     <div class="page-toolbar">
       <el-button v-if="!sealed" type="primary" icon="Plus" @click="openCreate">新增批次</el-button>
@@ -374,17 +386,18 @@ onMounted(load);
 
     <el-dialog v-if="!sealed" v-model="dlg.visible" :title="dlg.editing ? '编辑批次' : '新增批次'" width="560px" draggable destroy-on-close align-center :close-on-click-modal="false">
       <el-form label-width="110px" @submit.prevent>
-        <el-form-item label="批次号" required :error="form.batchNo && batchNoError ? batchNoError : ''">
+        <!-- 甘肃电信用批次号（第 N 批）；安徽铁通用年份（如 2009 年），只存一个年份 -->
+        <el-form-item :label="noLabel" required :error="form.batchNo && batchNoError ? batchNoError : ''">
           <el-input
             v-model="form.batchNo"
             :disabled="!!dlg.editing && isUnbatched(dlg.editing)"
-            maxlength="6"
-            placeholder="正整数，如 15"
+            :maxlength="byYear ? 4 : 6"
+            :placeholder="byYear ? '年份，如 2009' : '正整数，如 15'"
             style="width: 240px"
             @keyup.enter="submit"
           >
-            <template #prepend>第</template>
-            <template #append>批</template>
+            <template v-if="!byYear" #prepend>第</template>
+            <template #append>{{ byYear ? '年' : '批' }}</template>
           </el-input>
         </el-form-item>
         <el-form-item label="备注">

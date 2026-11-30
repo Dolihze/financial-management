@@ -1149,6 +1149,248 @@ describe('批次管理', () => {
   });
 });
 
+describe('区域（甘肃电信 / 安徽铁通）：批次归属区域，安徽铁通用年份', () => {
+  const get = async (url: string) => (await ctx.app.inject({ url })).json();
+  const patch = (url: string, body: unknown) => ctx.app.inject({ method: 'PATCH', url, payload: body as object });
+  const GS = '甘肃电信';
+  const AH = '安徽铁通';
+  const q = encodeURIComponent;
+  const mkProject = async (name: string, area: string, price: number) =>
+    (
+      await post('/api/projects', {
+        area, region: '天水', name, contractPrice: price, qxReceived: price / 2, qxSubcontractFee: 0, chenPei: 0, qxProfit: price / 4
+      })
+    ).json() as { id: string };
+  const mkBatch = async (batchNo: number, area?: string) =>
+    ((await post('/api/batches', { batchNo, area })).json() as { id: string }).id;
+  const contractReq = (batchId: string, contractNo: string, items: Array<{ id: string; price: number }>) => ({
+    batchId, contractNo, projects: items.map((i) => ({ projectId: i.id, contractPrice: i.price }))
+  });
+  const mkContract = async (batchId: string, contractNo: string, items: Array<{ id: string; price: number }>) =>
+    (await post('/api/contracts', contractReq(batchId, contractNo, items))).json() as { id: string };
+
+  it('新增批次：省略 area = 甘肃电信；安徽铁通批次存年份；返回 area；区域内批次号 / 年份唯一，两区域互不冲突', async () => {
+    const gs = await post('/api/batches', { batchNo: 15 });
+    expect(gs.statusCode).toBe(201);
+    expect(gs.json()).toMatchObject({ area: GS, batchNo: 15 });
+    const ah = await post('/api/batches', { batchNo: 2009, area: AH, note: '  老年份 ' });
+    expect(ah.statusCode).toBe(201);
+    expect(ah.json()).toMatchObject({ area: AH, batchNo: 2009, note: '老年份', contractCount: 0, projectCount: 0 });
+
+    // 同一区域内唯一；跨区域同号不冲突（甘肃第 15 批 与 安徽 15 不在年份范围，改用同一个甘肃年份数字验证）
+    expect((await post('/api/batches', { batchNo: 2009, area: AH })).statusCode).toBe(409);
+    expect((await post('/api/batches', { batchNo: 15 })).statusCode).toBe(409);
+    expect((await post('/api/batches', { batchNo: 2009 })).statusCode).toBe(201); // 甘肃的批次号 2009 与安徽的 2009 年互不冲突
+
+    // 审计带区域
+    expect(ctx.db.prepare("SELECT payload FROM audit_log WHERE entity='batch' AND action='create' ORDER BY rowid LIMIT 2").all()).toEqual([
+      { payload: expect.stringContaining(GS) },
+      { payload: expect.stringContaining(AH) }
+    ]);
+  });
+
+  it('安徽铁通的年份范围 1990 ~ 2100 的整数；甘肃电信仍是批次号 1 ~ 100000；非法区域 400', async () => {
+    for (const batchNo of [1989, 2101, 15, 0, 1.5]) {
+      expect((await post('/api/batches', { batchNo, area: AH })).statusCode, `安徽 ${String(batchNo)}`).toBe(400);
+    }
+    for (const batchNo of [1990, 2100]) expect((await post('/api/batches', { batchNo, area: AH })).statusCode).toBe(201); // 边界合法
+    expect((await post('/api/batches', { batchNo: 0 })).statusCode).toBe(400);
+    expect((await post('/api/batches', { batchNo: 100_000 })).statusCode).toBe(201);
+    expect((await post('/api/batches', { batchNo: 3, area: '别处' })).statusCode).toBe(400);
+  });
+
+  it('批次列表 ?area= 只返回该区域的批次（可与 sealed 组合），不传 = 全部；单个批次可跨区域取', async () => {
+    const g1 = await mkBatch(1);
+    const g2 = await mkBatch(2);
+    const a1 = await mkBatch(2009, AH);
+    const a2 = await mkBatch(2010, AH);
+    const ids = async (qs: string) => ((await get(`/api/batches${qs}`)) as Array<{ id: string }>).map((b) => b.id);
+    expect(await ids(`?area=${q(GS)}`)).toEqual([g2, g1]); // 批次号倒序
+    expect(await ids(`?area=${q(AH)}`)).toEqual([a2, a1]); // 年份倒序
+    expect((await ids('')).sort()).toEqual([g1, g2, a1, a2].sort());
+    expect(await ids(`?area=${q(AH)}&sealed=true`)).toEqual([]);
+    expect(await get(`/api/batches/${a1}`)).toMatchObject({ id: a1, area: AH, batchNo: 2009 });
+    expect((await ctx.app.inject({ url: '/api/batches?area=别处' })).statusCode).toBe(400);
+  });
+
+  it('修改批次：安徽铁通改年份（同步其下项目的 batchNo、同区域内唯一、范围校验）；区域不能改', async () => {
+    const p = await mkProject('安徽甲', AH, 4_000);
+    const b = await mkBatch(2009, AH);
+    const other = await mkBatch(2010, AH);
+    await mkContract(b, 'HT-AH', [{ id: p.id, price: 4_000 }]);
+    expect(await get(`/api/projects/${p.id}`)).toMatchObject({ batchNo: 2009 });
+
+    expect((await patch(`/api/batches/${b}`, { batchNo: 2010 })).statusCode).toBe(409); // 与同区域其他年份冲突
+    expect((await patch(`/api/batches/${b}`, { batchNo: 15 })).statusCode).toBe(400); // 不在年份范围
+    const ok = await patch(`/api/batches/${b}`, { batchNo: 2011, note: '改年份' });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toMatchObject({ area: AH, batchNo: 2011, note: '改年份' });
+    expect(await get(`/api/projects/${p.id}`)).toMatchObject({ batchNo: 2011 });
+    expect((await patch(`/api/batches/${b}`, { batchNo: 2011, area: GS })).statusCode).toBe(400); // 区域不能改
+    expect((await patch(`/api/batches/${b}`, { batchNo: 2011, area: AH })).statusCode).toBe(200); // 传相同的区域没问题
+    expect(await get(`/api/batches/${other}`)).toMatchObject({ batchNo: 2010 });
+  });
+
+  it('合同：区域严格一致——项目区域必须等于批次区域（新增 / 加入 / 换批次 / 换合同 / 改项目区域都校验）', async () => {
+    const gs = await mkProject('甘肃甲', GS, 1_000);
+    const ah = await mkProject('安徽甲', AH, 4_000);
+    const gsBatch = await mkBatch(1);
+    const ahBatch = await mkBatch(2009, AH);
+
+    // 新增合同：跨区域放项目一律 409 AREA_MISMATCH，且不落库
+    const bad1 = await post('/api/contracts', contractReq(gsBatch, 'HT-X', [{ id: ah.id, price: 4_000 }]));
+    expect(bad1.statusCode).toBe(409);
+    expect(bad1.json()).toMatchObject({ code: 'AREA_MISMATCH' });
+    expect((await post('/api/contracts', contractReq(ahBatch, 'HT-X', [{ id: gs.id, price: 1_000 }]))).statusCode).toBe(409);
+    expect((await post('/api/contracts', contractReq(ahBatch, 'HT-X', [{ id: ah.id, price: 4_000 }, { id: gs.id, price: 1_000 }]))).statusCode).toBe(409);
+    expect(await get('/api/contracts')).toEqual([]);
+    expect(await get(`/api/projects/${ah.id}`)).toMatchObject({ contractId: null });
+
+    // 同区域正常
+    const ahC = await mkContract(ahBatch, 'HT-AH', [{ id: ah.id, price: 4_000 }]);
+    const gsC = await mkContract(gsBatch, 'HT-GS', [{ id: gs.id, price: 1_000 }]);
+    expect(ahC).toMatchObject({ area: AH, batchNo: 2009, projectCount: 1 });
+
+    // 往合同里加另一区域的项目 / 把合同移到另一区域的批次：拒绝
+    const gs2 = await mkProject('甘肃乙', GS, 2_000);
+    const addBad = await patch(`/api/contracts/${(ahC as { id: string }).id}`, {
+      contractNo: 'HT-AH', projects: [{ projectId: gs2.id, contractPrice: 2_000 }]
+    });
+    expect(addBad.statusCode).toBe(409);
+    expect(addBad.json()).toMatchObject({ code: 'AREA_MISMATCH' });
+    const moveBad = await patch(`/api/contracts/${(gsC as { id: string }).id}`, { batchId: ahBatch, contractNo: 'HT-GS', projects: [] });
+    expect(moveBad.statusCode).toBe(409);
+    expect(await get(`/api/contracts/${(gsC as { id: string }).id}`)).toMatchObject({ batchId: gsBatch, area: GS });
+
+    // 已归入合同的项目不能把区域改成与批次不同；未归入合同的项目可以随意改
+    const body = (name: string, area: string) => ({
+      area, region: '天水', name, contractPrice: 4_000, qxReceived: 0, qxSubcontractFee: 0, chenPei: 0, qxProfit: 0,
+      paidSubcontractor: false, paidChenPei: false
+    });
+    const changeArea = await patch(`/api/projects/${ah.id}`, body('安徽甲', GS));
+    expect(changeArea.statusCode).toBe(409);
+    expect(changeArea.json()).toMatchObject({ code: 'AREA_MISMATCH' });
+    expect((await patch(`/api/projects/${gs2.id}`, body('甘肃乙', AH))).statusCode).toBe(200);
+
+    // 换合同：不能换到另一区域的合同下
+    const ah2 = await mkProject('安徽乙', AH, 8_000);
+    const ahBatch2 = await mkBatch(2010, AH);
+    const ahC2 = await mkContract(ahBatch2, 'HT-AH2', [{ id: ah2.id, price: 8_000 }]);
+    const moveProj = await patch(`/api/projects/${ah2.id}`, { ...body('安徽乙', AH), contractId: (gsC as { id: string }).id });
+    expect(moveProj.statusCode).toBe(409);
+    expect((await patch(`/api/projects/${ah2.id}`, { ...body('安徽乙', AH), contractId: (ahC as { id: string }).id })).statusCode).toBe(200);
+    expect(ahC2).toMatchObject({ area: AH });
+  });
+
+  it('合同列表 ?area= 只返回属于该区域批次的合同；合同带 area；批次汇总不再跨区域', async () => {
+    const gs = await mkProject('甘肃甲', GS, 1_000);
+    const ah1 = await mkProject('安徽甲', AH, 4_000);
+    const ah2 = await mkProject('安徽乙', AH, 8_000);
+    const gsBatch = await mkBatch(1);
+    const ahBatch = await mkBatch(2009, AH);
+    await mkContract(gsBatch, 'HT-GS', [{ id: gs.id, price: 1_000 }]);
+    await mkContract(ahBatch, 'HT-AH', [{ id: ah1.id, price: 4_000 }, { id: ah2.id, price: 8_000 }]);
+
+    type C = { contractNo: string; area: string; batchNo: number; totalPrice: number; projectCount: number };
+    const list = async (qs: string) => (await get(`/api/contracts${qs}`)) as C[];
+    expect((await list('')).map((c) => c.contractNo).sort()).toEqual(['HT-AH', 'HT-GS']);
+    expect(await list(`?area=${q(GS)}`)).toEqual([expect.objectContaining({ contractNo: 'HT-GS', area: GS, batchNo: 1 })]);
+    expect(await list(`?area=${q(AH)}`)).toEqual([
+      expect.objectContaining({ contractNo: 'HT-AH', area: AH, batchNo: 2009, totalPrice: 12_000, projectCount: 2 })
+    ]);
+    expect(await list(`?batchId=${ahBatch}&area=${q(GS)}`)).toEqual([]); // 组合：该批次不属于该区域
+    expect(await get(`/api/batches/${ahBatch}`)).toMatchObject({ contractCount: 1, projectCount: 2, totalPrice: 12_000 });
+    expect((await ctx.app.inject({ url: '/api/contracts?area=别处' })).statusCode).toBe(400);
+  });
+
+  it('项目列表 ?area= 只返回该区域的项目；可与 settled / contractId 组合；非法区域 400', async () => {
+    const ah = await mkProject('安徽甲', AH, 4_000);
+    await mkProject('甘肃甲', GS, 1_000);
+    await mkProject('安徽未结算', AH, 700);
+    const c = await mkContract(await mkBatch(2009, AH), 'HT-AH', [{ id: ah.id, price: 4_000 }]);
+    const names = async (qs: string) => ((await get(`/api/projects${qs}`)) as Array<{ name: string }>).map((p) => p.name).sort();
+    expect(await names(`?area=${q(AH)}`)).toEqual(['安徽未结算', '安徽甲'].sort());
+    expect(await names(`?area=${q(AH)}&settled=false`)).toEqual(['安徽未结算']);
+    expect(await names(`?contractId=${c.id}&area=${q(GS)}`)).toEqual([]);
+    expect(await names('')).toHaveLength(3);
+    expect((await ctx.app.inject({ url: '/api/projects?area=别处' })).statusCode).toBe(400);
+  });
+
+  it('存档：存档批次整批只读的提示用区域标题（安徽铁通显示「2009 年」）；存档 / 取消存档与区域无关', async () => {
+    const p = await mkProject('安徽甲', AH, 4_000);
+    const b = await mkBatch(2009, AH);
+    await mkContract(b, 'HT-AH', [{ id: p.id, price: 4_000 }]);
+    const empty = await mkBatch(2010, AH);
+    expect((await post('/api/batches/seal', { batchIds: [empty] })).statusCode).toBe(200);
+    expect((await ctx.app.inject({ url: `/api/batches?sealed=true&area=${q(AH)}` })).json()).toEqual([expect.objectContaining({ id: empty })]);
+    const sealedWrite = await patch(`/api/batches/${empty}`, { batchNo: 2012 });
+    expect(sealedWrite.statusCode).toBe(409);
+    expect((sealedWrite.json() as { message: string }).message).toContain('2010 年');
+    expect((await post(`/api/batches/${empty}/unseal`, {})).statusCode).toBe(200);
+  });
+});
+
+describe('Excel 导入：区域 + 批次列（甘肃电信 = 批次号，安徽铁通 = 年份）', () => {
+  const GS = '甘肃电信';
+  const AH = '安徽铁通';
+  const batches = async () => (await ctx.app.inject({ url: '/api/batches' })).json() as Array<{ area: string; batchNo: number; contractCount: number }>;
+  // projectXlsx 的列顺序见该辅助函数：合同编号、批次、地市、项目名称、…；这里用带「区域」的专用构造
+  const withArea = async (rows: Array<[string, string, string, string, string]>) => {
+    const ExcelJS = (await import('exceljs')).default;
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('s');
+    ws.addRow(['合同编号', '批次', '区域', '地市', '项目名称', '合同价']);
+    for (const [no, batch, area, region, name] of rows) ws.addRow([no, batch, area, region, name, 100]);
+    return Buffer.from(await wb.xlsx.writeBuffer());
+  };
+  const commitArea = async (rows: Array<[string, string, string, string, string]>) =>
+    ctx.app.inject({ method: 'POST', url: '/api/projects/import/commit', ...multipart(await withArea(rows)) });
+
+  it('安徽铁通写「2009年」/ 2009：在安徽铁通下自动建年份批次；甘肃写「第15批」建批次号；两区域同号互不冲突', async () => {
+    const res = await commitArea([
+      ['HT-AH1', '2009年', AH, '合肥', '安徽甲'],
+      ['HT-AH2', '2010', AH, '合肥', '安徽乙'],
+      ['HT-GS1', '第15批', GS, '天水', '甘肃甲'],
+      ['HT-GS2', '2009', GS, '天水', '甘肃乙'] // 甘肃的第 2009 批，与安徽的 2009 年互不冲突
+    ]);
+    expect(res.statusCode).toBe(201);
+    const list = await batches();
+    expect(list.map((b) => `${b.area}:${b.batchNo}`).sort()).toEqual([`${AH}:2009`, `${AH}:2010`, `${GS}:15`, `${GS}:2009`].sort());
+    const contracts = (await ctx.app.inject({ url: '/api/contracts' })).json() as Array<{ contractNo: string; area: string; batchNo: number }>;
+    expect(contracts.find((c) => c.contractNo === 'HT-AH1')).toMatchObject({ area: AH, batchNo: 2009 });
+    expect(contracts.find((c) => c.contractNo === 'HT-GS2')).toMatchObject({ area: GS, batchNo: 2009 });
+    expect((await ctx.app.inject({ url: '/api/projects' })).json()).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: '安徽甲', area: AH, batchNo: 2009 })])
+    );
+  });
+
+  it('批次写法与区域不符、年份越界、安徽铁通新合同没填批次、同一新合同区域不一致：按行报错，整批不入库', async () => {
+    const cases: Array<[Array<[string, string, string, string, string]>, string]> = [
+      [[['HT-1', '第3批', AH, '合肥', '甲']], '年份'],
+      [[['HT-1', '15', AH, '合肥', '甲']], '年份必须是'],
+      [[['HT-1', '2200年', AH, '合肥', '甲']], '年份必须是'],
+      [[['HT-1', '2009年', GS, '天水', '甲']], '批次号'],
+      [[['HT-1', '', AH, '合肥', '甲']], '必须填写批次'],
+      [[['HT-1', '2009年', AH, '合肥', '甲'], ['HT-1', '第3批', GS, '天水', '乙']], '不一致']
+    ];
+    for (const [rows, hint] of cases) {
+      const res = await commitArea(rows);
+      expect(res.statusCode, hint).toBe(422);
+    }
+    expect((await ctx.app.inject({ url: '/api/projects' })).json()).toEqual([]);
+    expect(await batches()).toEqual([]);
+    const pv = await ctx.app.inject({ method: 'POST', url: '/api/projects/import/preview', ...multipart(await withArea([['HT-1', '第3批', AH, '合肥', '甲']])) });
+    expect((pv.json() as { errors: Array<{ message: string }> }).errors[0]!.message).toContain('不能写成');
+  });
+
+  it('已有合同属于另一区域的批次：项目区域不一致按行报错', async () => {
+    expect((await commitArea([['HT-AH1', '2009年', AH, '合肥', '安徽甲']])).statusCode).toBe(201);
+    const res = await commitArea([['HT-AH1', '', GS, '天水', '甘肃甲']]);
+    expect(res.statusCode).toBe(422);
+    expect(await batches()).toHaveLength(1);
+  });
+});
+
 describe('未结算项目 / 已结算项目（同一张 project 表，按「合同」字段是否有值区分）', () => {
   const patch = (url: string, body: unknown) => ctx.app.inject({ method: 'PATCH', url, payload: body as object });
   const get = async (url: string) => (await ctx.app.inject({ url })).json();

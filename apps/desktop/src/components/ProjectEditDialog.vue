@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  batchTitleOf,
   DEFAULT_PROJECT_AREA,
   PROJECT_AREAS,
   type Account,
@@ -128,11 +129,15 @@ const contractOptions = computed(() => {
 const regionChoices = computed(() =>
   form.region && !regionOptions.value.includes(form.region) ? [...regionOptions.value, form.region] : regionOptions.value
 );
-/** 批次号只读，随当前所选合同显示（0 号「未分批」兜底批次显示为未分批） */
+/** 批次只读，随当前所选合同显示（甘肃电信「第 N 批」，0 号显示为未分批；安徽铁通「2009 年」） */
 const batchText = computed(() => {
   const c = contracts.value.find((x) => x.id === form.contractId);
-  if (!c) return project.value?.batchNo === null || project.value?.batchNo === undefined ? '（未分批）' : `第 ${project.value.batchNo} 批`;
-  return c.batchNo === 0 ? '（未分批）' : `第 ${c.batchNo} 批`;
+  if (!c) {
+    const p = project.value;
+    if (!p || p.batchNo === null || p.batchNo === undefined) return '（未分批）';
+    return batchTitleOf(p.area, p.batchNo);
+  }
+  return c.batchNo === 0 && c.area === '甘肃电信' ? '（未分批）' : batchTitleOf(c.area, c.batchNo);
 });
 
 /** 与服务端当前数据比较，判断是否有未保存的修改 */
@@ -276,9 +281,10 @@ async function load() {
     ]);
     project.value = p;
     accounts.value = accs;
-    // 换合同的下拉只列正在结算中的批次下的合同：存档批次只读，项目不能换进去（后端也会拒绝）
+    // 换合同的下拉只列正在结算中的批次下、且与项目同一区域的合同：存档批次只读，项目不能换进去；
+    // 甘肃电信的项目不能放进安徽铁通的合同（后端也会拒绝）
     const openIds = new Set(openBatches.map((b) => b.id));
-    contracts.value = cons.filter((c) => openIds.has(c.batchId));
+    contracts.value = cons.filter((c) => openIds.has(c.batchId) && c.area === p.area);
     regionOptions.value = regions;
     fillForm(p);
     formRef.value?.clearValidate();
@@ -440,11 +446,12 @@ function calculate() {
             <el-option v-for="c in contractOptions" :key="c.id" :value="c.id" :label="c.contractNo" />
           </el-select>
         </el-form-item>
-        <el-form-item label="批次号">
+        <el-form-item :label="project.area === '安徽铁通' ? '批次（年份）' : '批次号'">
           <el-input class="short-input" :model-value="batchText" disabled />
         </el-form-item>
+        <!-- 已归入合同的项目区域由所在批次决定，不能改（要改请先移出合同）；未归入合同的项目可以改 -->
         <el-form-item label="区域" prop="area">
-          <el-select v-model="form.area" class="short-input">
+          <el-select v-model="form.area" class="short-input" :disabled="!!project.contractId">
             <el-option v-for="a in PROJECT_AREAS" :key="a" :value="a" :label="a" />
           </el-select>
         </el-form-item>

@@ -1,6 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { PROJECT_AREAS } from '@fm/shared';
 import type { Services } from '../app';
+
+/** 区域：仅甘肃电信 / 安徽铁通 */
+const areaSchema = z.enum(PROJECT_AREAS, { message: `区域只能是：${PROJECT_AREAS.join('、')}` });
 
 /** 单个项目合同价上限（分）：100 亿元。与前端 MAX_CONTRACT_PRICE_YUAN 保持一致 */
 const MAX_CONTRACT_PRICE_CENTS = 10_000_000_000 * 100;
@@ -30,10 +34,10 @@ const createSchema = baseSchema.extend({ batchId: z.string().min(1, '请选择�
 const updateSchema = baseSchema.extend({ batchId: z.string().min(1).optional() });
 
 export function registerContractRoutes(app: FastifyInstance, { contracts }: Services): void {
-  /** 合同列表；?batchId=xxx 只返回该批次下的合同 */
+  /** 合同列表；?batchId=xxx 只返回该批次下的合同；?area= 只返回属于该区域批次的合同 */
   app.get('/api/contracts', async (req) => {
-    const { batchId } = z.object({ batchId: z.string().min(1).optional() }).parse(req.query);
-    return contracts.list(batchId);
+    const { batchId, area } = z.object({ batchId: z.string().min(1).optional(), area: areaSchema.optional() }).parse(req.query);
+    return contracts.list(batchId, area);
   });
 
   app.get('/api/contracts/:id', async (req) => contracts.get((req.params as { id: string }).id));

@@ -75,13 +75,14 @@ const batchRecalcSchema = z.object({
 export function registerProjectRoutes(app: FastifyInstance, { projects }: Services): void {
   /**
    * 项目列表；?contractId=xxx 只返回该合同下的项目；
-   * ?settled=true 只返回已归入合同的项目（已结算项目表），?settled=false 只返回未归入合同的项目（未结算项目表）。
+   * ?settled=true 只返回已归入合同的项目（已结算项目表），?settled=false 只返回未归入合同的项目（未结算项目表）；
+   * ?area=甘肃电信|安徽铁通 只返回该区域的项目。
    */
   app.get('/api/projects', async (req) => {
-    const { contractId, settled } = z
-      .object({ contractId: z.string().min(1).optional(), settled: z.enum(['true', 'false']).optional() })
+    const { contractId, settled, area: areaQ } = z
+      .object({ contractId: z.string().min(1).optional(), settled: z.enum(['true', 'false']).optional(), area: area.optional() })
       .parse(req.query);
-    return projects.list(contractId, settled === undefined ? undefined : settled === 'true');
+    return projects.list(contractId, settled === undefined ? undefined : settled === 'true', areaQ);
   });
 
   /** 新建项目（未结算项目表的「新建项目」） */

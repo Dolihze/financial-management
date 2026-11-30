@@ -239,6 +239,46 @@ describe('已有数据库自动升级（以后改字段不需要删库重建）'
     db.close();
   });
 
+  it('v4 -> v5：批次新增 area，已有批次全部回填「甘肃电信」；批次号改为同一区域内唯一（安徽铁通可与甘肃重号）', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fm-upgrade-v5-'));
+    dirs.push(dir);
+    const path = join(dir, 'finance.db');
+
+    const old = new Database(path);
+    old.pragma('journal_mode = WAL');
+    old.pragma('foreign_keys = ON');
+    old.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)');
+    for (const m of migrations.filter((x) => x.version <= 4)) {
+      old.exec(m.sql);
+      old.prepare('INSERT INTO schema_migrations VALUES (?,?,?)').run(m.version, m.name, NOW);
+    }
+    const insB = (id: string, no: number, archived: number, sealed: string | null) =>
+      old.prepare(`INSERT INTO batch (id,batch_no,note,archived,sealed_at,created_at,updated_at,device_id) VALUES (?,?,'备注',?,?,?,?,'d')`).run(id, no, archived, sealed, NOW, NOW);
+    insB('b1', 7, 0, null);
+    insB('b2', 8, 1, null); // 已归档的也要回填
+    insB('b3', 9, 0, NOW); // 已存档的存档状态不变
+    old.prepare(`INSERT INTO contract (id,contract_no,batch_id,archived,created_at,updated_at,device_id) VALUES ('c1','HT-1','b1',0,?,?,'d')`).run(NOW, NOW);
+    expect(columns(old, 'batch')).not.toContain('area');
+    old.close();
+
+    const db = openDatabase(path);
+    expect(columns(db, 'batch')).toContain('area');
+    expect(db.prepare('SELECT id, area, batch_no, note, sealed_at FROM batch ORDER BY id').all()).toEqual([
+      { id: 'b1', area: '甘肃电信', batch_no: 7, note: '备注', sealed_at: null },
+      { id: 'b2', area: '甘肃电信', batch_no: 8, note: '备注', sealed_at: null },
+      { id: 'b3', area: '甘肃电信', batch_no: 9, note: '备注', sealed_at: NOW }
+    ]);
+    expect(db.prepare("SELECT batch_id FROM contract WHERE id = 'c1'").get()).toEqual({ batch_id: 'b1' }); // 合同归属不丢
+
+    const ins = (id: string, area: string, no: number) =>
+      db.prepare(`INSERT INTO batch (id,batch_no,area,created_at,updated_at,device_id) VALUES (?,?,?,?,?,'d')`).run(id, no, area, NOW, NOW);
+    expect(() => ins('b4', '安徽铁通', 7)).not.toThrow(); // 与甘肃的第 7 批互不冲突
+    expect(() => ins('b5', '甘肃电信', 7)).toThrow(); // 同一区域内仍唯一
+    expect(() => ins('b6', '安徽铁通', 7)).toThrow();
+    expect(() => ins('b7', '别处', 1)).toThrow(); // 区域只能是两个值
+    db.close();
+  });
+
   it('新增迁移的约定：版本号从 1 开始连续递增，没有重复或跳号', () => {
     const versions = migrations.map((m) => m.version).sort((a, b) => a - b);
     expect(versions).toEqual(versions.map((_, i) => i + 1));

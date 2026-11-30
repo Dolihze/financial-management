@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 项目管理层级面包屑：正在结算中（或存档）→ 第N批 → 合同 → （项目）。
+ * 项目管理层级面包屑：区域（甘肃电信 / 安徽铁通）→ 正在结算中（或存档）→ 第N批 → 合同 → （项目）。
  * 每一级可点击回到该层；最后一级为当前页，不可点击。
  * 只负责展示与跳转，数据由各页面传入。
  */
@@ -9,7 +9,7 @@ import { useRouter } from 'vue-router';
 export interface Crumb {
   label: string;
   /** 不传 = 当前页（或不可跳转） */
-  to?: { name: string; params?: { batchId?: string; contractId?: string }; query?: Record<string, string> };
+  to?: { name: string; params?: Record<string, string>; query?: Record<string, string> };
 }
 
 defineProps<{ items: Crumb[] }>();

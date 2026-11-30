@@ -1,4 +1,4 @@
-import type { Contract, ContractDetail, CreateContractInput, UpdateContractInput } from '@fm/shared';
+import { batchTitleOf, type Contract, type ContractDetail, type CreateContractInput, type ProjectArea, type UpdateContractInput } from '@fm/shared';
 import type { Db } from '../db/database';
 import { AppError, newId, nowIso } from '../utils';
 import { writeAudit } from './audit';
@@ -10,13 +10,14 @@ interface ContractRow {
   id: string;
   contract_no: string;
   batch_id: string;
+  area: ProjectArea;
   batch_no: number;
   note: string;
   created_at: string;
   updated_at: string;
 }
 
-const CONTRACT_SELECT = `SELECT c.id, c.contract_no, c.batch_id, b.batch_no, c.note, c.created_at, c.updated_at
+const CONTRACT_SELECT = `SELECT c.id, c.contract_no, c.batch_id, b.area, b.batch_no, c.note, c.created_at, c.updated_at
   FROM contract c JOIN batch b ON b.id = c.batch_id`;
 
 /**
@@ -52,6 +53,7 @@ export class ContractService {
     return {
       id: row.id,
       batchId: row.batch_id,
+      area: row.area,
       batchNo: row.batch_no,
       contractNo: row.contract_no,
       totalPrice: agg.total,
@@ -65,14 +67,24 @@ export class ContractService {
     };
   }
 
-  /** 合同列表；传 batchId 时只返回该批次下的合同（批次必须存在） */
-  list(batchId?: string): Contract[] {
+  /**
+   * 合同列表；传 batchId 时只返回该批次下的合同（批次必须存在）；传 area 只返回属于该区域批次下的合同。
+   */
+  list(batchId?: string, area?: ProjectArea): Contract[] {
     if (batchId !== undefined) this.assertBatchExists(batchId);
-    const rows = (
-      batchId === undefined
-        ? this.db.prepare(`${CONTRACT_SELECT} WHERE c.archived = 0 ORDER BY c.created_at DESC, c.rowid DESC`).all()
-        : this.db.prepare(`${CONTRACT_SELECT} WHERE c.archived = 0 AND c.batch_id = ? ORDER BY c.created_at DESC, c.rowid DESC`).all(batchId)
-    ) as ContractRow[];
+    const conds = ['c.archived = 0'];
+    const args: string[] = [];
+    if (batchId !== undefined) {
+      conds.push('c.batch_id = ?');
+      args.push(batchId);
+    }
+    if (area !== undefined) {
+      conds.push('b.area = ?');
+      args.push(area);
+    }
+    const rows = this.db
+      .prepare(`${CONTRACT_SELECT} WHERE ${conds.join(' AND ')} ORDER BY c.created_at DESC, c.rowid DESC`)
+      .all(...args) as ContractRow[];
     return rows.map((r) => this.summaryOf(r));
   }
 
@@ -93,12 +105,27 @@ export class ContractService {
     return { ...this.summaryOf(row), projects };
   }
 
-  private assertBatchExists(batchId: string): { id: string; batchNo: number } {
-    const b = this.db.prepare('SELECT id, batch_no FROM batch WHERE id = ? AND archived = 0').get(batchId) as
-      | { id: string; batch_no: number }
+  private assertBatchExists(batchId: string): { id: string; area: ProjectArea; batchNo: number } {
+    const b = this.db.prepare('SELECT id, area, batch_no FROM batch WHERE id = ? AND archived = 0').get(batchId) as
+      | { id: string; area: ProjectArea; batch_no: number }
       | undefined;
     if (!b) throw new AppError('批次不存在', 404, 'NOT_FOUND');
-    return { id: b.id, batchNo: b.batch_no };
+    return { id: b.id, area: b.area, batchNo: b.batch_no };
+  }
+
+  /** 严格一致：合同所属批次的区域，必须与其下每个项目的区域相同（甘肃电信的批次只能放甘肃电信项目，安徽铁通同理） */
+  private assertProjectsInArea(batch: { area: ProjectArea; batchNo: number }, projects: Array<{ projectId: string }>): void {
+    const find = this.db.prepare('SELECT name, area FROM project WHERE id = ? AND archived = 0');
+    for (const p of projects) {
+      const hit = find.get(p.projectId) as { name: string; area: ProjectArea } | undefined;
+      if (hit && hit.area !== batch.area) {
+        throw new AppError(
+          `项目「${hit.name}」属于${hit.area}，不能放进${batch.area}的「${batchTitleOf(batch.area, batch.batchNo)}」`,
+          409,
+          'AREA_MISMATCH'
+        );
+      }
+    }
   }
 
   /** 项目冗余的批次号：「未分批」兜底批次对应 NULL */
@@ -157,8 +184,9 @@ export class ContractService {
     const now = nowIso();
     const id = newId();
     this.db.transaction(() => {
-      // 先校验所有项目都存在、未归档、尚未归入合同，再写库
+      // 先校验所有项目都存在、未归档、尚未归入合同，且区域与批次一致，再写库
       this.assertProjectsAttachable(input.projects);
+      this.assertProjectsInArea(batch, input.projects);
       this.db
         .prepare('INSERT INTO contract (id, contract_no, batch_id, note, archived, created_at, updated_at, device_id) VALUES (?,?,?,?,0,?,?,?)')
         .run(id, contractNo, batch.id, (input.note ?? '').trim(), now, now, this.deviceId);
@@ -189,7 +217,8 @@ export class ContractService {
     const note = input.note === undefined ? current.note : input.note.trim();
     this.assertNoDuplicateProjects(input.projects);
     this.assertContractNoFree(contractNo, id);
-    const batch = input.batchId === undefined ? { id: current.batchId, batchNo: current.batchNo } : this.assertBatchExists(input.batchId);
+    const batch =
+      input.batchId === undefined ? { id: current.batchId, area: current.area, batchNo: current.batchNo } : this.assertBatchExists(input.batchId);
 
     // 合同原来所在的批次、要移去的目标批次都不能是存档批次
     assertBatchWritable(this.db, current.batchId);
@@ -207,6 +236,8 @@ export class ContractService {
     this.db.transaction(() => {
       // 待加入的项目：先全部校验再写库
       this.assertProjectsAttachable(added);
+      // 区域严格一致：新加入的项目、以及随合同一起移动的已有项目，都必须与目标批次同一区域
+      this.assertProjectsInArea(batch, [...added, ...current.projects.map((p) => ({ projectId: p.id }))]);
 
       this.db
         .prepare('UPDATE contract SET contract_no = ?, batch_id = ?, note = ?, updated_at = ? WHERE id = ?')

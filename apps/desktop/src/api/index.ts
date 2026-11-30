@@ -16,6 +16,7 @@ import type {
   OverviewSummary,
   PeriodSummary,
   Project,
+  ProjectArea,
   ProjectImportPreview,
   ProjectImportResult,
   Transaction,
@@ -86,8 +87,17 @@ export const api = {
   },
 
   batches: {
-    /** sealed = false → 正在结算中的批次；true → 存档的批次；省略 = 全部 */
-    list: (sealed?: boolean) => get<Batch[]>(sealed === undefined ? '/api/batches' : `/api/batches?sealed=${sealed}`),
+    /**
+     * sealed = false → 正在结算中的批次；true → 存档的批次；省略 = 全部。
+     * area：只取该区域的批次（甘肃电信按批次号、安徽铁通按年份）；省略 = 全部区域。
+     */
+    list: (sealed?: boolean, area?: ProjectArea) => {
+      const q = new URLSearchParams();
+      if (sealed !== undefined) q.set('sealed', String(sealed));
+      if (area) q.set('area', area);
+      const qs = q.toString();
+      return get<Batch[]>(qs ? `/api/batches?${qs}` : '/api/batches');
+    },
     get: (id: string) => get<Batch>(`/api/batches/${id}`),
     /**
      * 存档：手动挑选若干批次。存档时后端再校验一次（批次下所有项目的上海院已支付/支付下家/支付陈沛都为是），
@@ -115,8 +125,14 @@ export const api = {
   },
 
   contracts: {
-    /** 传 batchId 只取该批次下的合同 */
-    list: (batchId?: string) => get<Contract[]>(batchId ? `/api/contracts?batchId=${encodeURIComponent(batchId)}` : '/api/contracts'),
+    /** 传 batchId 只取该批次下的合同；传 area 只取属于该区域批次的合同 */
+    list: (batchId?: string, area?: ProjectArea) => {
+      const q = new URLSearchParams();
+      if (batchId) q.set('batchId', batchId);
+      if (area) q.set('area', area);
+      const qs = q.toString();
+      return get<Contract[]>(qs ? `/api/contracts?${qs}` : '/api/contracts');
+    },
     get: (id: string) => get<ContractDetail>(`/api/contracts/${id}`),
     create: (body: CreateContractInput) => post<ContractDetail>('/api/contracts', body),
     update: (id: string, body: UpdateContractInput) => patch<ContractDetail>(`/api/contracts/${id}`, body),
@@ -128,10 +144,11 @@ export const api = {
      * settled = true → 已结算项目表（已归入合同）；settled = false → 未结算项目表（未归入合同）；省略 = 全部。
      * 传 contractId 只取该合同下的项目。
      */
-    list: (opts: { contractId?: string; settled?: boolean } = {}) => {
+    list: (opts: { contractId?: string; settled?: boolean; area?: ProjectArea } = {}) => {
       const q = new URLSearchParams();
       if (opts.contractId) q.set('contractId', opts.contractId);
       if (opts.settled !== undefined) q.set('settled', String(opts.settled));
+      if (opts.area) q.set('area', opts.area);
       const qs = q.toString();
       return get<Project[]>(qs ? `/api/projects?${qs}` : '/api/projects');
     },

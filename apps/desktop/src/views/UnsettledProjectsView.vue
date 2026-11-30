@@ -3,10 +3,11 @@
  * 项目管理 → 未结算项目：总表。
  * 项目只有一张表（project），是否结算由「合同」字段是否有值区分：本表只展示没有合同的项目
  * （归入合同后即成为已结算项目，之后出现在「正在结算中」里；批次存档后出现在「存档」里）。
- * 字段：区域（甘肃电信 / 安徽铁通，表头下拉筛选）、地市（表头下拉筛选）、项目名称、合同价、企信实收、企信支付下家、陈沛、企信利润、操作（编辑/删除）。
+ * 区域（甘肃电信 / 安徽铁通）由侧边栏菜单区分，表里不再显示区域列；新建 / 编辑弹窗里仍可选区域。
+ * 字段：地市（表头下拉筛选）、项目名称、合同价、企信实收、企信支付下家、陈沛、企信利润、操作（编辑/删除）。
  * 金额表单用「元」字符串编辑，提交时用 toCents 转整数分，不做浮点运算。
  */
-import { DEFAULT_PROJECT_AREA, PROJECT_AREAS, type Project, type ProjectArea } from '@fm/shared';
+import { PROJECT_AREAS, type Project, type ProjectArea } from '@fm/shared';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { api } from '@/api';
@@ -14,15 +15,18 @@ import { DEFAULT_PAGE_SIZE, MIN_PAGE_SIZE, PAGE_SIZES } from '@/utils/pagination
 import { errorMessage, formatMoney, fromCents, toCents } from '@/utils/format';
 import FormulaDialog from '@/components/FormulaDialog.vue';
 import { calcFromContractPrice, loadRates, type FormulaRates } from '@/utils/projectFormula';
+import { useProjectRoutes } from '@/utils/projectRoutes';
 
+/** 当前区域（甘肃电信 / 安徽铁通）由侧边栏菜单 / 路径参数决定：本页只展示该区域下没有合同的项目 */
+const { area } = useProjectRoutes();
 const rows = ref<Project[]>([]);
 const loading = ref(false);
 
 async function load() {
   loading.value = true;
   try {
-    // 只取没有合同的项目
-    rows.value = await api.projects.list({ settled: false });
+    // 只取没有合同、且属于当前区域的项目
+    rows.value = await api.projects.list({ settled: false, area: area.value });
   } catch (e) {
     ElMessage.error(errorMessage(e));
   } finally {
@@ -30,7 +34,7 @@ async function load() {
   }
 }
 
-// ---------- 地市、区域下拉筛选（表头漏斗，多选；地市空值显示为「（空）」） ----------
+// ---------- 地市下拉筛选（表头漏斗，多选；地市空值显示为「（空）」） ----------
 const EMPTY = '__empty__';
 const selectedRegions = ref<string[]>([]);
 const regionFilters = computed(() => {
@@ -42,19 +46,11 @@ const regionFilters = computed(() => {
   if (set.has(EMPTY)) opts.push({ text: '（空）', value: EMPTY });
   return opts;
 });
-// 区域下拉筛选：只有固定的两个值，选项不依赖当前数据
-const selectedAreas = ref<string[]>([]);
-const areaFilters = PROJECT_AREAS.map((a) => ({ text: a, value: a }));
-/** 筛选后的数据：各列条件之间取「且」，同一列多选取「或」；未选 = 不筛选 */
+/** 筛选后的数据：同一列多选取「或」；未选 = 不筛选 */
 const filtered = computed(() =>
-  rows.value.filter(
-    (p) =>
-      (selectedAreas.value.length === 0 || selectedAreas.value.includes(p.area)) &&
-      (selectedRegions.value.length === 0 || selectedRegions.value.includes(p.region || EMPTY))
-  )
+  rows.value.filter((p) => selectedRegions.value.length === 0 || selectedRegions.value.includes(p.region || EMPTY))
 );
 function onFilterChange(filters: Record<string, unknown[]>) {
-  if ('area' in filters) selectedAreas.value = filters.area as string[];
   if ('region' in filters) selectedRegions.value = filters.region as string[];
   currentPage.value = 1; // 筛选条件变了，回到第一页
 }
@@ -105,7 +101,7 @@ interface FormState {
   qxProfit: string;
 }
 const emptyForm = (): FormState => ({
-  area: DEFAULT_PROJECT_AREA,
+  area: area.value, // 新建项目默认归属当前区域，仍可在表单里改
   region: '',
   name: '',
   contractPrice: '0.00',
@@ -339,15 +335,6 @@ onMounted(load);
       @filter-change="onFilterChange"
     >
       <el-table-column type="selection" width="50" :reserve-selection="true" />
-      <el-table-column
-        prop="area"
-        column-key="area"
-        label="区域"
-        width="120"
-        :filters="areaFilters"
-        :filter-method="() => true"
-        filter-multiple
-      />
       <el-table-column
         prop="region"
         column-key="region"

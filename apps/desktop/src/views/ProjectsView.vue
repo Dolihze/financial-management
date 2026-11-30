@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PROJECT_AREAS, type Batch, type ContractDetail, type Project } from '@fm/shared';
+import { batchTitleOf, type Batch, type ContractDetail, type Project } from '@fm/shared';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -20,7 +20,7 @@ import { useProjectRoutes } from '@/utils/projectRoutes';
  */
 const router = useRouter();
 const route = useRoute();
-const { sealed, names, rootLabel } = useProjectRoutes();
+const { sealed, area, names, rootLabel, areaCrumb, withArea } = useProjectRoutes();
 const batchId = computed(() => route.params.batchId as string);
 const contractId = computed(() => route.params.contractId as string);
 const batch = ref<Batch | null>(null);
@@ -28,10 +28,11 @@ const contract = ref<ContractDetail | null>(null);
 const projects = ref<Project[]>([]);
 const loading = ref(false);
 
-const batchTitle = computed(() => (!batch.value ? '…' : batch.value.batchNo === 0 ? '未分批' : `第 ${batch.value.batchNo} 批`));
+const batchTitle = computed(() => (!batch.value ? '…' : batchTitleOf(batch.value.area, batch.value.batchNo)));
 const crumbs = computed(() => [
-  { label: rootLabel.value, to: { name: names.value.batches } },
-  { label: batchTitle.value, to: { name: names.value.contracts, params: { batchId: batchId.value } } },
+  areaCrumb.value,
+  { label: rootLabel.value, to: { name: names.value.batches, params: withArea() } },
+  { label: batchTitle.value, to: { name: names.value.contracts, params: withArea({ batchId: batchId.value }) } },
   { label: contract.value?.contractNo ?? '…' }
 ]);
 
@@ -44,10 +45,16 @@ async function load() {
       api.contracts.get(contractId.value),
       api.projects.list({ contractId: contractId.value })
     ]);
+    // 链接里的区域与批次实际所属区域不一致（如手改地址栏）：回到该区域的批次列表
+    if (b.area !== area.value) {
+      ElMessage.warning(`该批次属于${b.area}`);
+      router.replace({ name: names.value.batches, params: withArea() });
+      return;
+    }
     // 批次的存档状态与当前页不一致（如在另一处被存档 / 取消存档后用旧链接打开）：回到对应的批次列表
     if ((b.sealedAt !== null) !== sealed.value) {
       ElMessage.warning(sealed.value ? '该批次已不在存档中' : '该批次已存档');
-      router.replace({ name: sealed.value ? 'archive-batches' : 'batches' });
+      router.replace({ name: sealed.value ? 'archive-batches' : 'batches', params: withArea() });
       return;
     }
     batch.value = b;
@@ -55,7 +62,7 @@ async function load() {
     projects.value = list;
   } catch (e) {
     ElMessage.error(errorMessage(e));
-    router.replace({ name: names.value.contracts, params: { batchId: batchId.value } });
+    router.replace({ name: names.value.contracts, params: withArea({ batchId: batchId.value }) });
   } finally {
     loading.value = false;
   }
@@ -69,11 +76,11 @@ watch(contractId, () => {
 });
 
 /** 下拉筛选：每列已选值（空数组 = 不筛选）。选项来自当前数据，去重后排序 */
-type FilterKey = 'area' | 'region' | 'shPaid' | 'paidSubcontractor' | 'paidChenPei';
-type FlagFilterKey = Exclude<FilterKey, 'area' | 'region'>;
+type FilterKey = 'region' | 'shPaid' | 'paidSubcontractor' | 'paidChenPei';
+type FlagFilterKey = Exclude<FilterKey, 'region'>;
 const FLAG_FILTER_KEYS: FilterKey[] = ['shPaid', 'paidSubcontractor', 'paidChenPei'];
 const selected = reactive<Record<FilterKey, unknown[]>>({
-  area: [], region: [], shPaid: [], paidSubcontractor: [], paidChenPei: []
+  region: [], shPaid: [], paidSubcontractor: [], paidChenPei: []
 });
 
 const EMPTY = '__empty__'; // 空值（未填写）的筛选项
@@ -88,8 +95,6 @@ function optionsOf(key: 'region') {
   return opts;
 }
 const regionFilters = computed(() => optionsOf('region'));
-// 区域只有固定的两个值，选项不依赖当前数据
-const areaFilters = PROJECT_AREAS.map((a) => ({ text: a, value: a }));
 const yesNoFilters = [
   { text: '是', value: true },
   { text: '否', value: false }
@@ -262,7 +267,7 @@ async function openAdd() {
   add.keyword = '';
   picked.value = [];
   try {
-    candidates.value = await api.projects.list({ settled: false });
+    candidates.value = await api.projects.list({ settled: false, area: area.value });
   } catch (e) {
     ElMessage.error(errorMessage(e));
   } finally {
@@ -339,7 +344,6 @@ onMounted(load);
       @selection-change="checked = $event"
     >
       <el-table-column v-if="!sealed" type="selection" width="50" :reserve-selection="true" />
-      <el-table-column prop="area" column-key="area" label="区域" width="120" :filters="areaFilters" :filter-method="() => true" filter-multiple />
       <el-table-column prop="region" column-key="region" label="地市" width="96" :filters="regionFilters" :filter-method="() => true" filter-multiple />
       <el-table-column prop="name" label="项目名称" min-width="200" class-name="name-cell" />
       <el-table-column label="合同价" width="130">

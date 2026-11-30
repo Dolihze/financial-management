@@ -36,7 +36,7 @@ export const TRANSACTION_TYPE_LABELS: Record<TransactionType, string> = {
 
 /**
  * 借款 / 贷款的子类型（分类）：
- * - lend 企信借别人钱（借款，借出）：出账账户 -amt
+ * - lend 企信借给别人钱（借款，借出）：出账账户 -amt
  * - repay_in 别人还企信钱（借款，收回）：入账账户 +amt
  * - loan 贷款（贷款，借入）：入账账户 +amt
  * - repay_out 还贷（贷款，偿还）：出账账户 -amt
@@ -46,7 +46,7 @@ export const TRANSACTION_SUB_TYPES = ['lend', 'repay_in', 'loan', 'repay_out'] a
 export type TransactionSubType = (typeof TRANSACTION_SUB_TYPES)[number];
 
 export const TRANSACTION_SUB_TYPE_LABELS: Record<TransactionSubType, string> = {
-  lend: '企信借别人钱',
+  lend: '企信借给别人钱',
   repay_in: '别人还企信钱',
   loan: '贷款',
   repay_out: '还贷'
@@ -474,7 +474,7 @@ export interface OverviewSummary {
   trend: Array<{ month: string; income: number; expense: number }>;
   /** 本月支出分类占比 */
   expenseByCategory: Array<{ categoryId: string | null; categoryName: string; amount: number }>;
-  /** 别人欠企信的（借款未还余额）= 企信借别人钱 − 别人还企信钱，不受时间段影响；金额单位：分 */
+  /** 别人欠企信的（借款未还余额）= 企信借给别人钱 − 别人还企信钱，不受时间段影响；金额单位：分 */
   borrow: BorrowSummary;
   /** 贷款未还余额 = 贷款 − 还贷，不受时间段影响；金额单位：分 */
   loan: BorrowSummary;

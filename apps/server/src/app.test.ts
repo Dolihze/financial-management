@@ -1802,7 +1802,7 @@ describe('账户与余额', () => {
     expect(repayOut.json()).toMatchObject({ subType: 'repay_out', lines: [{ amount: -20_000 }] });
     expect(await balance()).toBe(994_000 + 50_000 - 20_000);
 
-    // 省略子类型：借款默认「企信借别人钱」(流出)，贷款默认「贷款」(流入)
+    // 省略子类型：借款默认「企信借给别人钱」(流出)，贷款默认「贷款」(流入)
     expect((await mk('borrow', undefined, 100)).json()).toMatchObject({ subType: 'lend', lines: [{ amount: -100 }] });
     expect((await mk('loan', undefined, 100)).json()).toMatchObject({ subType: 'loan', lines: [{ amount: 100 }] });
 

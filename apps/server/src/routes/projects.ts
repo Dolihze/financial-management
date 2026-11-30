@@ -48,6 +48,22 @@ const createSchema = z.object({
   note: z.string().trim().max(500).optional()
 });
 
+/** 批量重算：每项给出按公式算好的四个金额（整数分）；合同价与是/否标记不变 */
+const batchRecalcSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        qxReceived: cents,
+        qxSubcontractFee: cents,
+        chenPei: cents,
+        qxProfit: cents
+      })
+    )
+    .min(1, '请至少选择一个项目')
+    .max(500)
+});
+
 export function registerProjectRoutes(app: FastifyInstance, { projects }: Services): void {
   /**
    * 项目列表；?contractId=xxx 只返回该合同下的项目；
@@ -66,6 +82,9 @@ export function registerProjectRoutes(app: FastifyInstance, { projects }: Servic
   // 注意：固定路径必须先于 /api/projects/:id 注册
   /** 已有的区域列表（去重），供区域下拉选择 */
   app.get('/api/projects/regions', async () => projects.regions());
+
+  /** 批量重算金额：已入账字段会同步调整对应流水金额并在流水备注留下记录；整批同一事务 */
+  app.post('/api/projects/batch-recalc', async (req) => projects.batchRecalc(batchRecalcSchema.parse(req.body).items));
 
   app.get('/api/projects/import/template', async (_req, reply) => {
     const buf = await projects.buildTemplate();

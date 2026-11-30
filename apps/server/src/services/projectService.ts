@@ -262,10 +262,70 @@ export class ProjectService {
   }
 
   /**
+   * 批量重算（项目进度页勾选若干项目 →「批量计算」）：按调用方给出的四个金额（整数分，由前端按合同价与公式算出）
+   * 覆盖每个项目的 企信实收 / 企信支付下家 / 陈沛 / 企信利润；合同价与是/否标记不变。
+   * - 未入账字段：只改项目上的金额；
+   * - 已入账字段：同一事务内调整对应流水的金额，并在该流水备注追加修改记录（备注里标明「批量计算」）；
+   * - 全部项目在同一个事务内处理，任何一个失败（项目不存在、批次已存档、金额非法）整批回滚；
+   * - 已入账字段的新金额必须大于 0（流水金额不能为 0）。
+   * 返回每个项目更新后的状态与被调整的流水数。
+   */
+  batchRecalc(
+    items: Array<{ id: string; qxReceived: number; qxSubcontractFee: number; chenPei: number; qxProfit: number }>
+  ): { projects: Project[]; adjustedTransactions: number } {
+    if (items.length === 0) throw new AppError('请至少选择一个项目', 400, 'VALIDATION');
+    const ids = items.map((i) => i.id);
+    if (new Set(ids).size !== ids.length) throw new AppError('项目重复', 400, 'VALIDATION');
+
+    // 事务前先校验：项目存在、所在批次未存档、已入账字段的新金额 > 0
+    const currents = new Map<string, Project>();
+    for (const it of items) {
+      const cur = this.get(it.id);
+      assertProjectWritable(this.db, it.id);
+      for (const kind of cur.postedKinds) {
+        const rule = POSTING_RULES[kind];
+        if (it[rule.amount] <= 0) {
+          throw new AppError(`项目「${cur.name}」的「${rule.label}」已入账，计算后的金额为 0，无法调整流水。请先在项目里回退该入账`, 400, 'VALIDATION');
+        }
+      }
+      currents.set(it.id, cur);
+    }
+
+    let adjusted = 0;
+    this.db.transaction(() => {
+      const now = nowIso();
+      for (const it of items) {
+        const cur = currents.get(it.id)!;
+        this.db
+          .prepare('UPDATE project SET qx_received=?, qx_subcontract_fee=?, chen_pei=?, qx_profit=?, updated_at=? WHERE id=?')
+          .run(it.qxReceived, it.qxSubcontractFee, it.chenPei, it.qxProfit, now, it.id);
+        const postings: Array<{ kind: ProjectPostingKind; action: 'adjust'; txId: string; amount: number; previousAmount: number }> = [];
+        for (const kind of cur.postedKinds) {
+          const rule = POSTING_RULES[kind];
+          if (it[rule.amount] === cur[rule.amount]) continue;
+          const link = this.db
+            .prepare('SELECT tx_id AS txId FROM project_posting WHERE project_id = ? AND kind = ? AND active = 1')
+            .get(it.id, kind) as { txId: string };
+          if (this.txService.adjustAmountWithinTx(link.txId, it[rule.amount], `${cur.name} · ${rule.label}，批量计算`)) adjusted += 1;
+          postings.push({ kind, action: 'adjust', txId: link.txId, amount: it[rule.amount], previousAmount: cur[rule.amount] });
+        }
+        writeAudit(this.db, this.deviceId, 'project', it.id, 'batch_recalc', {
+          before: {
+            qxReceived: cur.qxReceived, qxSubcontractFee: cur.qxSubcontractFee, chenPei: cur.chenPei, qxProfit: cur.qxProfit
+          },
+          after: { qxReceived: it.qxReceived, qxSubcontractFee: it.qxSubcontractFee, chenPei: it.chenPei, qxProfit: it.qxProfit },
+          postings
+        });
+      }
+    })();
+    return { projects: ids.map((id) => this.get(id)), adjustedTransactions: adjusted };
+  }
+
+  /**
    * 修改项目（详情页整体保存），并在同一个数据库事务内完成入账/回退：
    * - 字段从「否」切到「是」：按规则生成一笔流水（需 postingAccountId），记录关联；
    * - 字段从「是」切到「否」：删除之前生成的那笔流水（物理删除，写审计），解除关联；
-   * - 字段保持「是」且已入账：对应金额不能直接修改（先切回「否」回退，再改金额再入账）；
+   * - 字段保持「是」且已入账、金额有修改：调整对应流水的金额，并在流水备注追加修改记录（金额须大于 0）；
    * 任何一步失败整体回滚，项目与流水不会出现只改了一半。
    * 项目名称是 Excel 导入的匹配键，不能与其他未归档项目重名。
    */
@@ -297,6 +357,7 @@ export class ProjectService {
     // 先算出需要入账/回退的字段并做业务校验（还没写库）
     const toPost: ProjectPostingKind[] = [];
     const toRevert: ProjectPostingKind[] = [];
+    const toAdjust: ProjectPostingKind[] = [];
     for (const kind of POSTING_KINDS) {
       const rule = POSTING_RULES[kind];
       const wasYes = current[rule.flag];
@@ -310,11 +371,15 @@ export class ProjectService {
       if (!wasYes && isYes) toPost.push(kind);
       else if (wasYes && !isYes && posted) toRevert.push(kind);
       else if (wasYes && isYes && posted && input[rule.amount] !== current[rule.amount]) {
-        throw new AppError(
-          `「${rule.label}」已入账，不能直接修改对应金额。请先切换为「否」回退入账，修改金额后再切换为「是」`,
-          409,
-          'POSTED_AMOUNT_LOCKED'
-        );
+        // 已入账字段允许修改金额：同一事务内调整对应流水的金额，并在流水备注里留下修改记录
+        if (input[rule.amount] <= 0) {
+          throw new AppError(
+            `「${rule.label}」已入账，金额必须大于 0。如需清零请先切换为「否」回退入账`,
+            400,
+            'VALIDATION'
+          );
+        }
+        toAdjust.push(kind);
       }
       // wasYes && !isYes && !posted：历史标记（Excel 导入的「是」，没有流水），只改标记，不报错
     }
@@ -354,7 +419,25 @@ export class ProjectService {
         return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
       })();
       const postingDate = input.postingDate ?? localToday;
-      const postings: Array<{ kind: ProjectPostingKind; action: 'post' | 'revert'; txId: string; amount: number; date?: string }> = [];
+      const postings: Array<{
+        kind: ProjectPostingKind;
+        action: 'post' | 'revert' | 'adjust';
+        txId: string;
+        amount: number;
+        /** adjust 时为调整前的金额 */
+        previousAmount?: number;
+        date?: string;
+      }> = [];
+
+      // 已入账字段的金额变化：调整原流水金额并在其备注追加修改记录（项目名称取修改后的名称）
+      for (const kind of toAdjust) {
+        const rule = POSTING_RULES[kind];
+        const link = this.db
+          .prepare('SELECT tx_id AS txId FROM project_posting WHERE project_id = ? AND kind = ? AND active = 1')
+          .get(id, kind) as { txId: string };
+        this.txService.adjustAmountWithinTx(link.txId, input[rule.amount], `${name} · ${rule.label}，在项目中修改金额`);
+        postings.push({ kind, action: 'adjust', txId: link.txId, amount: input[rule.amount], previousAmount: current[rule.amount] });
+      }
 
       for (const kind of toRevert) {
         const link = this.db

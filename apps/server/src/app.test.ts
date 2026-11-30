@@ -505,7 +505,7 @@ describe('项目管理（Excel 导入）', () => {
       expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM project_posting').get()).toEqual({ n: 0 });
     });
 
-    it('已入账的企信实收：省略 shPaid 保存不会回退入账；金额仍被锁定（409），其他字段可改', async () => {
+    it('已入账的企信实收：省略 shPaid 保存不会回退入账；改金额会同步调整流水（余额随之变化），其他字段可改', async () => {
       const acc = await makeAccount('入账户', 0);
       // 已归入合同的项目才能把「上海院已支付」设为是
       await ctx.app.inject({
@@ -519,10 +519,10 @@ describe('项目管理（Excel 导入）', () => {
       const ok = await patch(a, { ...rest, region: '新区域' });
       expect(ok.statusCode).toBe(200);
       expect(ok.json()).toMatchObject({ region: '新区域', shPaid: true, postedKinds: ['qx_received'] }); // 没被回退
-      const locked = await patch(a, { ...rest, qxReceived: 999 });
-      expect(locked.statusCode).toBe(409);
-      expect(locked.json()).toMatchObject({ code: 'POSTED_AMOUNT_LOCKED' });
-      expect((await ctx.app.inject({ url: '/api/accounts' })).json().find((x: { id: string }) => x.id === acc.id)).toMatchObject({ balance: 800 });
+      const changed = await patch(a, { ...rest, qxReceived: 999 });
+      expect(changed.statusCode).toBe(200);
+      expect(changed.json()).toMatchObject({ qxReceived: 999, shPaid: true, postedKinds: ['qx_received'] }); // 仍是已入账
+      expect((await ctx.app.inject({ url: '/api/accounts' })).json().find((x: { id: string }) => x.id === acc.id)).toMatchObject({ balance: 999 });
     });
 
     it('未归入合同（未结算）的项目不能把「上海院已支付」设为是（409 PROJECT_NOT_IN_CONTRACT），不入账也不改任何字段', async () => {
@@ -738,16 +738,82 @@ describe('项目管理（Excel 导入）', () => {
       expect(await balance(acc)).toBe(1_000_000);
     });
 
-    it('已入账的字段不能直接改对应金额（409），未入账字段的金额照常可改', async () => {
+    it('已入账的字段可以改对应金额：原流水金额同步调整、余额随之变化，并在流水备注留下修改记录；未入账字段的金额照常可改', async () => {
+      const { acc, id } = await setup();
+      await patch(id, full({ shPaid: true, paidSubcontractor: true, postingAccountId: acc }));
+      const [income0] = (await txOf(acc)).filter((t) => t.type === 'income');
+
+      // 改企信实收 80,000 -> 99,999：同一笔流水改金额，不新增流水
+      const res = await patch(id, full({ shPaid: true, paidSubcontractor: true, qxReceived: 99_999 }));
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ qxReceived: 99_999, postedKinds: expect.arrayContaining(['qx_received', 'paid_subcontractor']) });
+      const txs = await txOf(acc);
+      expect(txs).toHaveLength(2);
+      const income = txs.find((t) => t.type === 'income')!;
+      expect(income.id).toBe(income0!.id); // 还是原来那一笔
+      expect(income.lines[0]!.amount).toBe(99_999);
+      expect(await balance(acc)).toBe(1_000_000 + 99_999 - 40_000);
+      // 备注里有一行修改记录：旧金额、新金额、来源
+      expect(income.note).toMatch(/金额由 800\.00 调整为 999\.99/);
+      expect(income.note).toContain('入账项目');
+      // 没改的那笔不留记录
+      expect(txs.find((t) => t.type === 'expense')!.note).toBe('');
+
+      // 再改一次：备注追加第二行，前一行保留
+      await patch(id, full({ shPaid: true, paidSubcontractor: true, qxReceived: 70_000 }));
+      const again = (await txOf(acc)).find((t) => t.type === 'income')!;
+      expect(again.note.split('\n')).toHaveLength(2);
+      expect(again.note).toMatch(/金额由 800\.00 调整为 999\.99[\s\S]*金额由 999\.99 调整为 700\.00/);
+      expect(await balance(acc)).toBe(1_000_000 + 70_000 - 40_000);
+
+      // 支出方向的字段：金额变化后仍是支出（分录保持为负）
+      await patch(id, full({ shPaid: true, paidSubcontractor: true, qxReceived: 70_000, qxSubcontractFee: 41_000 }));
+      expect((await txOf(acc)).find((t) => t.type === 'expense')!.lines[0]!.amount).toBe(-41_000);
+      expect(await balance(acc)).toBe(1_000_000 + 70_000 - 41_000);
+
+      // 金额没变就不产生记录（保存其他字段、合同价等）
+      const noteBefore = (await txOf(acc)).find((t) => t.type === 'income')!.note;
+      expect((await patch(id, full({ shPaid: true, paidSubcontractor: true, qxReceived: 70_000, qxSubcontractFee: 41_000, region: '改了区域', contractPrice: 123 }))).statusCode).toBe(200);
+      expect((await txOf(acc)).find((t) => t.type === 'income')!.note).toBe(noteBefore);
+
+      // 每次调整都写 tx 审计（含前后金额）和项目审计里的 adjust 记录
+      const adjAudits = ctx.db.prepare("SELECT payload FROM audit_log WHERE entity='tx' AND action='adjust_amount' ORDER BY rowid").all() as Array<{ payload: string }>;
+      expect(adjAudits).toHaveLength(3);
+      expect(JSON.parse(adjAudits[0]!.payload)).toMatchObject({ before: { amount: 80_000 }, after: { amount: 99_999 } });
+      const projAudit = JSON.parse((ctx.db.prepare("SELECT payload FROM audit_log WHERE entity='project' AND entity_id=? AND action='update' ORDER BY rowid LIMIT 1 OFFSET 1").get(id) as { payload: string }).payload) as {
+        postings: Array<{ kind: string; action: string; amount: number; previousAmount?: number }>;
+      };
+      expect(projAudit.postings).toEqual([expect.objectContaining({ kind: 'qx_received', action: 'adjust', amount: 99_999, previousAmount: 80_000 })]);
+
+      // 未入账字段（陈沛）的金额照常可改，不影响账务
+      const ok = await patch(id, full({ shPaid: true, paidSubcontractor: true, qxReceived: 70_000, qxSubcontractFee: 41_000, chenPei: 123 }));
+      expect(ok.statusCode).toBe(200);
+      expect(await txOf(acc)).toHaveLength(2);
+    });
+
+    it('已入账字段的金额改为 0 被拒绝（400）：项目与流水都不变；需先回退入账', async () => {
       const { acc, id } = await setup();
       await patch(id, full({ shPaid: true, postingAccountId: acc }));
-      const locked = await patch(id, full({ shPaid: true, qxReceived: 99_999 }));
-      expect(locked.statusCode).toBe(409);
-      expect(locked.json()).toMatchObject({ code: 'POSTED_AMOUNT_LOCKED' });
-      // 其他金额（未入账）可以改
-      const ok = await patch(id, full({ shPaid: true, qxSubcontractFee: 41_000, contractPrice: 123 }));
-      expect(ok.statusCode).toBe(200);
+      const res = await patch(id, full({ shPaid: true, qxReceived: 0, region: '不应保存' }));
+      expect(res.statusCode).toBe(400);
+      expect((await txOf(acc))[0]!.lines[0]!.amount).toBe(80_000);
       expect(await balance(acc)).toBe(1_000_000 + 80_000);
+      expect(((await ctx.app.inject({ url: `/api/projects/${id}` })).json() as { region: string }).region).toBe('陇南');
+    });
+
+    it('已入账金额改动后，流水仍不能单独编辑/删除；回退时按调整后的金额回退，余额恢复', async () => {
+      const { acc, id } = await setup();
+      await patch(id, full({ shPaid: true, postingAccountId: acc }));
+      await patch(id, full({ shPaid: true, qxReceived: 90_000 }));
+      const [tx] = await txOf(acc);
+      expect((await delJson(`/api/transactions/${tx!.id}`)).statusCode).toBe(409);
+      expect((await patch(id, full({ shPaid: false, qxReceived: 90_000 }))).statusCode).toBe(200);
+      expect(await txOf(acc)).toHaveLength(0);
+      expect(await balance(acc)).toBe(1_000_000);
+      const rev = JSON.parse((ctx.db.prepare("SELECT payload FROM audit_log WHERE entity='project' AND entity_id=? AND action='update' ORDER BY rowid DESC LIMIT 1").get(id) as { payload: string }).payload) as {
+        postings: Array<{ action: string; amount: number }>;
+      };
+      expect(rev.postings).toEqual([expect.objectContaining({ action: 'revert', amount: 90_000 })]);
     });
 
     it('已入账的项目不能删除（409），回退后才能删除', async () => {
@@ -836,6 +902,148 @@ describe('项目管理（Excel 导入）', () => {
       expect(a!.postings).toEqual([expect.objectContaining({ kind: 'qx_received', action: 'post', amount: 80_000 })]);
       expect(b!.postings).toEqual([expect.objectContaining({ kind: 'qx_received', action: 'revert', amount: 80_000 })]);
       expect(a!.postings[0]!.txId).toBe(b!.postings[0]!.txId); // 回退的正是入账的那一笔
+    });
+  });
+
+  describe('批量重算金额（POST /api/projects/batch-recalc）', () => {
+    const patch = (id: string, body: unknown) =>
+      ctx.app.inject({ method: 'PATCH', url: `/api/projects/${id}`, payload: body as object });
+    const getProject = async (id: string) => (await ctx.app.inject({ url: `/api/projects/${id}` })).json() as Record<string, unknown> & { id: string; postedKinds: string[] };
+    const balance = async (accId: string) => ((await ctx.app.inject({ url: `/api/accounts/${accId}` })).json() as { balance: number }).balance;
+    const txOf = async (accId: string) =>
+      ((await ctx.app.inject({ url: `/api/transactions?accountId=${accId}&limit=100` })).json() as {
+        items: Array<{ id: string; type: string; lines: Array<{ amount: number }>; note: string }>;
+      }).items;
+    const recalc = (items: unknown[]) => post('/api/projects/batch-recalc', { items });
+    const calc = (id: string, over: Record<string, number> = {}) => ({
+      id, qxReceived: 90_000, qxSubcontractFee: 60_000, chenPei: 4_500, qxProfit: 25_500, ...over
+    });
+
+    /** 一个批次 + 合同 + n 个项目（金额 80_000/40_000/5_000/35_000）；返回项目 id 与入账账户 */
+    async function seedProjects(n: number, batchNo = 1) {
+      const acc = (await post('/api/accounts', { name: `批量账户${batchNo}`, type: 'bank', bankName: 'B', accountNo: `${batchNo}`, openingBalance: 1_000_000 })).json() as { id: string };
+      const batchId = ((await post('/api/batches', { batchNo })).json() as { id: string }).id;
+      const ids: string[] = [];
+      for (let i = 0; i < n; i++) {
+        const p = (await post('/api/projects', {
+          region: '天水', name: `批量项目${batchNo}-${i + 1}`, contractPrice: 100_000, qxReceived: 80_000, qxSubcontractFee: 40_000, chenPei: 5_000, qxProfit: 35_000
+        })).json() as { id: string };
+        ids.push(p.id);
+      }
+      const contract = (await post('/api/contracts', {
+        batchId, contractNo: `HT-B${batchNo}`, projects: ids.map((projectId) => ({ projectId, contractPrice: 100_000 }))
+      })).json() as { id: string };
+      return { acc: acc.id, batchId, contractId: contract.id, ids };
+    }
+    /** 按项目当前数据 + 覆盖项走一次 PATCH（入账用） */
+    async function setFlags(id: string, acc: string, flags: { shPaid?: boolean; paidSubcontractor?: boolean; paidChenPei?: boolean }) {
+      const p = await getProject(id);
+      const res = await patch(id, { ...p, shPaid: false, paidSubcontractor: false, paidChenPei: false, ...flags, postingAccountId: acc, postingDate: '2026-03-15' });
+      expect(res.statusCode, JSON.stringify(res.json())).toBe(200);
+    }
+
+    it('未入账的项目：只改项目上的四个金额，合同价与标记不变，不产生流水', async () => {
+      const { acc, ids } = await seedProjects(2);
+      const res = await recalc([calc(ids[0]!), calc(ids[1]!, { qxReceived: 70_000, qxSubcontractFee: 50_000, chenPei: 3_500, qxProfit: 16_500 })]);
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ adjustedTransactions: 0 });
+      expect(await getProject(ids[0]!)).toMatchObject({ contractPrice: 100_000, qxReceived: 90_000, qxSubcontractFee: 60_000, chenPei: 4_500, qxProfit: 25_500, shPaid: false });
+      expect(await getProject(ids[1]!)).toMatchObject({ qxReceived: 70_000, qxProfit: 16_500 });
+      expect(await txOf(acc)).toHaveLength(0);
+      expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='project' AND action='batch_recalc'").get()).toEqual({ n: 2 });
+    });
+
+    it('已入账的字段：同步调整对应流水金额（余额随之变化）并在流水备注留下「批量计算」记录；未入账字段不动账', async () => {
+      const { acc, ids } = await seedProjects(2);
+      await setFlags(ids[0]!, acc, { shPaid: true, paidSubcontractor: true }); // 项目 1：企信实收、支付下家已入账
+      await setFlags(ids[1]!, acc, { paidChenPei: true }); // 项目 2：只有陈沛已入账
+      expect(await balance(acc)).toBe(1_000_000 + 80_000 - 40_000 - 5_000);
+
+      const res = await recalc([calc(ids[0]!), calc(ids[1]!)]);
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ adjustedTransactions: 3 }); // 项目1 两笔 + 项目2 一笔
+      expect(await balance(acc)).toBe(1_000_000 + 90_000 - 60_000 - 4_500);
+
+      const txs = await txOf(acc);
+      expect(txs).toHaveLength(3); // 没有新增流水，都是原流水改金额
+      const amounts = txs.map((t) => t.lines[0]!.amount).sort((a, b) => a - b);
+      expect(amounts).toEqual([-60_000, -4_500, 90_000]);
+      for (const t of txs) expect(t.note).toMatch(/批量计算/);
+      expect(txs.find((t) => t.type === 'income')!.note).toMatch(/金额由 800\.00 调整为 900\.00/);
+      // 项目 2 的企信实收未入账：项目上的金额更新了，但没有对应流水
+      expect(await getProject(ids[1]!)).toMatchObject({ qxReceived: 90_000, postedKinds: ['paid_chen_pei'] });
+
+      // 流水审计 + 项目审计的 adjust 记录
+      expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='tx' AND action='adjust_amount'").get()).toEqual({ n: 3 });
+      const a = JSON.parse((ctx.db.prepare("SELECT payload FROM audit_log WHERE entity='project' AND entity_id=? AND action='batch_recalc'").get(ids[0]!) as { payload: string }).payload) as {
+        before: { qxReceived: number }; after: { qxReceived: number }; postings: Array<{ kind: string; action: string; previousAmount: number; amount: number }>;
+      };
+      expect(a.before.qxReceived).toBe(80_000);
+      expect(a.after.qxReceived).toBe(90_000);
+      expect(a.postings).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'qx_received', action: 'adjust', previousAmount: 80_000, amount: 90_000 })]));
+    });
+
+    it('已入账字段重算后金额没变：不产生流水记录；再次批量计算会继续追加记录', async () => {
+      const { acc, ids } = await seedProjects(1);
+      await setFlags(ids[0]!, acc, { shPaid: true });
+      const same = calc(ids[0]!, { qxReceived: 80_000 });
+      expect((await recalc([same])).json()).toMatchObject({ adjustedTransactions: 0 });
+      expect((await txOf(acc))[0]!.note).toBe('');
+      expect((await recalc([calc(ids[0]!)])).json()).toMatchObject({ adjustedTransactions: 1 });
+      expect((await recalc([calc(ids[0]!, { qxReceived: 95_000 })])).json()).toMatchObject({ adjustedTransactions: 1 });
+      expect((await txOf(acc))[0]!.note.split('\n')).toHaveLength(2);
+    });
+
+    it('整批原子：任一项目失败（不存在 / 已入账字段算出 0）则全部回滚，项目与流水都不变', async () => {
+      const { acc, ids } = await seedProjects(2);
+      await setFlags(ids[1]!, acc, { shPaid: true });
+
+      const missing = await recalc([calc(ids[0]!), calc('不存在的项目')]);
+      expect(missing.statusCode).toBe(404);
+
+      const zero = await recalc([calc(ids[0]!), calc(ids[1]!, { qxReceived: 0 })]);
+      expect(zero.statusCode).toBe(400);
+      expect(zero.json().message).toContain('已入账');
+
+      expect(await getProject(ids[0]!)).toMatchObject({ qxReceived: 80_000 }); // 第一个项目也没被改
+      expect((await txOf(acc))[0]!.lines[0]!.amount).toBe(80_000);
+      expect(await balance(acc)).toBe(1_000_000 + 80_000);
+      expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action IN ('batch_recalc','adjust_amount')").get()).toEqual({ n: 0 });
+    });
+
+    it('存档批次整批只读：命中存档批次的项目拒绝（409 BATCH_SEALED），其他项目也不被修改', async () => {
+      const a = await seedProjects(1, 1);
+      const b = await seedProjects(1, 2);
+      // 存档要求所有项目三项都为是
+      for (const [acc, id] of [[a.acc, a.ids[0]!], [b.acc, b.ids[0]!]] as const) await setFlags(id, acc, { shPaid: true, paidSubcontractor: true, paidChenPei: true });
+      expect((await post('/api/batches/seal', { batchIds: [a.batchId] })).statusCode).toBe(200);
+
+      const res = await recalc([calc(b.ids[0]!), calc(a.ids[0]!)]);
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toMatchObject({ code: 'BATCH_SEALED' });
+      expect(await getProject(b.ids[0]!)).toMatchObject({ qxReceived: 80_000 });
+      expect(await getProject(a.ids[0]!)).toMatchObject({ qxReceived: 80_000 });
+    });
+
+    it('入参校验：空列表、项目重复、负数/小数金额 -> 400', async () => {
+      const { ids } = await seedProjects(1);
+      expect((await recalc([])).statusCode).toBe(400);
+      expect((await recalc([calc(ids[0]!), calc(ids[0]!)])).statusCode).toBe(400);
+      expect((await recalc([calc(ids[0]!, { qxReceived: -1 })])).statusCode).toBe(400);
+      expect((await recalc([calc(ids[0]!, { chenPei: 1.5 })])).statusCode).toBe(400);
+      expect(await getProject(ids[0]!)).toMatchObject({ qxReceived: 80_000 });
+    });
+
+    it('批量重算后，被调整的流水仍受项目入账保护（不能单独编辑/删除）；回退按调整后的金额', async () => {
+      const { acc, ids } = await seedProjects(1);
+      await setFlags(ids[0]!, acc, { paidSubcontractor: true });
+      await recalc([calc(ids[0]!)]);
+      const [tx] = await txOf(acc);
+      expect((await ctx.app.inject({ method: 'DELETE', url: `/api/transactions/${tx!.id}` })).statusCode).toBe(409);
+      const p = await getProject(ids[0]!);
+      expect((await patch(ids[0]!, { ...p, paidSubcontractor: false })).statusCode).toBe(200);
+      expect(await txOf(acc)).toHaveLength(0);
+      expect(await balance(acc)).toBe(1_000_000);
     });
   });
 

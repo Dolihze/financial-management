@@ -6,8 +6,10 @@ import { useRoute, useRouter } from 'vue-router';
 import { api } from '@/api';
 import { DEFAULT_PAGE_SIZE, MIN_PAGE_SIZE, PAGE_SIZES } from '@/utils/pagination';
 import ProjectBreadcrumb from '@/components/ProjectBreadcrumb.vue';
+import FormulaDialog from '@/components/FormulaDialog.vue';
 import ProjectEditDialog from '@/components/ProjectEditDialog.vue';
 import { errorMessage, formatMoney } from '@/utils/format';
+import { calcFromContractPrice, loadRates, type FormulaRates } from '@/utils/projectFormula';
 import { useProjectRoutes } from '@/utils/projectRoutes';
 
 /**
@@ -145,6 +147,76 @@ const summaryItems = computed(() => [
   { label: '陈沛', value: totals.value.chenPei, color: 'red' },
   { label: '企信利润', value: totals.value.qxProfit, color: 'green' }
 ]);
+
+// ---------- 批量计算：勾选项目，按合同价和公式重算 企信实收 / 企信支付下家 / 陈沛 / 企信利润 ----------
+// 已入账的字段也会重算：确认后后端同步调整记账流水里对应那笔的金额，并在流水备注留下记录
+const rates = ref<FormulaRates>(loadRates());
+const formulaVisible = ref(false);
+const checked = ref<Project[]>([]); // 勾选的项目（跨分页保留，靠 row-key + reserve-selection）
+
+type AmountField = 'qxReceived' | 'qxSubcontractFee' | 'chenPei' | 'qxProfit';
+const AMOUNT_FIELDS: Array<{ key: AmountField; label: string; posted?: 'qx_received' | 'paid_subcontractor' | 'paid_chen_pei' }> = [
+  { key: 'qxReceived', label: '企信实收', posted: 'qx_received' },
+  { key: 'qxSubcontractFee', label: '企信支付下家', posted: 'paid_subcontractor' },
+  { key: 'chenPei', label: '陈沛', posted: 'paid_chen_pei' },
+  { key: 'qxProfit', label: '企信利润' }
+];
+
+const recalc = reactive({ visible: false, saving: false });
+/** 预览行：每个勾选项目按当前公式算出的新金额，以及相对旧金额有变化的字段 */
+const recalcRows = computed(() =>
+  checked.value.map((p) => {
+    const r = calcFromContractPrice(p.contractPrice, rates.value);
+    const next: Record<AmountField, number> = {
+      qxReceived: r.qxReceived, qxSubcontractFee: r.qxSubcontractFee, chenPei: r.chenPei, qxProfit: r.qxProfit
+    };
+    const changes = AMOUNT_FIELDS.filter((f) => next[f.key] !== p[f.key]).map((f) => ({
+      ...f,
+      from: p[f.key],
+      to: next[f.key],
+      /** 已入账：确认后会同步调整记账流水 */
+      posted: !!f.posted && p.postedKinds.includes(f.posted),
+      /** 已入账字段重算为 0：后端会拒绝（流水金额不能为 0） */
+      invalid: !!f.posted && p.postedKinds.includes(f.posted) && next[f.key] <= 0
+    }));
+    return { project: p, next, changes };
+  })
+);
+const recalcStats = computed(() => ({
+  changed: recalcRows.value.filter((r) => r.changes.length > 0).length,
+  posted: recalcRows.value.reduce((n, r) => n + r.changes.filter((c) => c.posted).length, 0),
+  invalid: recalcRows.value.reduce((n, r) => n + r.changes.filter((c) => c.invalid).length, 0)
+}));
+
+function openRecalc() {
+  if (checked.value.length === 0) return ElMessage.warning('请先勾选要计算的项目');
+  rates.value = loadRates(); // 取最新保存的公式（可能在别处维护过）
+  recalc.visible = true;
+}
+
+async function confirmRecalc() {
+  if (recalcStats.value.invalid > 0) return ElMessage.warning('有已入账字段计算后的金额为 0，无法调整流水，请先处理或取消勾选这些项目');
+  recalc.saving = true;
+  try {
+    const res = await api.projects.batchRecalc(
+      recalcRows.value.map((r) => ({ id: r.project.id, ...r.next }))
+    );
+    ElMessage.success(
+      res.adjustedTransactions > 0
+        ? `已计算 ${res.projects.length} 个项目，并调整了 ${res.adjustedTransactions} 笔已入账流水的金额`
+        : `已计算 ${res.projects.length} 个项目`
+    );
+    recalc.visible = false;
+    tableRef.value?.clearSelection();
+    await load();
+  } catch (e) {
+    ElMessage.error(errorMessage(e));
+  } finally {
+    recalc.saving = false;
+  }
+}
+const tableRef = ref<{ clearSelection: () => void }>();
+
 // ---------- 编辑项目（弹窗）：原项目详情页的全部功能；保存/删除后刷新本页 ----------
 const edit = reactive({ visible: false, projectId: '' });
 function openEdit(p: Project) {
@@ -238,6 +310,13 @@ onMounted(load);
       <el-button v-if="!sealed" type="primary" icon="Plus" @click="openAdd">新增项目</el-button>
       <span class="hint">合同 {{ contract?.contractNo }}（{{ batchTitle }}）</span>
       <el-tag v-if="sealed" type="info" style="margin-left: 12px">存档只读</el-tag>
+      <!-- 批量计算：同一行靠右；勾选项目后按合同价与公式重算金额 -->
+      <span v-if="!sealed" class="toolbar-right">
+        <el-button link type="primary" icon="Setting" @click="formulaVisible = true">公式维护</el-button>
+        <el-button type="primary" plain icon="Cpu" :disabled="checked.length === 0" @click="openRecalc">
+          批量计算{{ checked.length ? `（${checked.length}）` : '' }}
+        </el-button>
+      </span>
     </div>
 
     <div class="summary-bar">
@@ -248,7 +327,18 @@ onMounted(load);
       </span>
     </div>
 
-    <el-table v-loading="loading" :data="pageRows" border class="project-table" empty-text="该合同下暂无项目" @filter-change="onFilterChange">
+    <el-table
+      ref="tableRef"
+      v-loading="loading"
+      :data="pageRows"
+      row-key="id"
+      border
+      class="project-table"
+      empty-text="该合同下暂无项目"
+      @filter-change="onFilterChange"
+      @selection-change="checked = $event"
+    >
+      <el-table-column v-if="!sealed" type="selection" width="50" :reserve-selection="true" />
       <el-table-column type="index" :index="rowIndex" label="序号" width="70" />
 
       <el-table-column prop="region" column-key="region" label="区域" width="96" :filters="regionFilters" :filter-method="() => true" filter-multiple />
@@ -309,6 +399,55 @@ onMounted(load);
 
     <ProjectEditDialog v-if="!sealed" v-model="edit.visible" :project-id="edit.projectId" @saved="load" />
 
+    <FormulaDialog v-if="!sealed" v-model="formulaVisible" :rates="rates" @update:rates="(r) => (rates = r)" />
+
+    <el-dialog
+      v-if="!sealed"
+      v-model="recalc.visible"
+      title="批量计算"
+      width="900px"
+      append-to-body
+      draggable
+      destroy-on-close
+      align-center
+      :close-on-click-modal="false"
+    >
+      <el-alert type="warning" show-icon :closable="false" style="margin-bottom: 12px">
+        <template #title>
+          将按各项目的合同价和当前公式重算 企信实收、企信支付下家、陈沛、企信利润（合同价和「是/否」标记不变）。
+        </template>
+        <template v-if="recalcStats.posted > 0">
+          <b>会影响已入账的金额：</b>有 {{ recalcStats.posted }} 个已入账的金额会随之变化，确认后会同步修改记账流水里对应那笔的金额（账户余额随之变化），并在流水备注里留下修改记录。
+        </template>
+        <template v-else>所选项目的变化金额都还没有入账，不会影响记账流水。</template>
+      </el-alert>
+      <el-alert v-if="recalcStats.invalid > 0" type="error" show-icon :closable="false" style="margin-bottom: 12px"
+        title="有已入账的字段计算后金额为 0（见标红项），无法调整流水。请取消勾选这些项目，或先在项目里回退对应入账。" />
+      <el-table :data="recalcRows" border max-height="380" empty-text="没有勾选项目">
+        <el-table-column label="项目名称" min-width="200" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.project.name }}</template>
+        </el-table-column>
+        <el-table-column label="合同价" width="120" align="right">
+          <template #default="{ row }">{{ formatMoney(row.project.contractPrice) }}</template>
+        </el-table-column>
+        <el-table-column label="金额变化（旧 → 新）" min-width="360">
+          <template #default="{ row }">
+            <div v-if="row.changes.length === 0" class="recalc-same">金额没有变化</div>
+            <div v-for="c in row.changes" :key="c.key" class="recalc-change" :class="{ 'recalc-invalid': c.invalid }">
+              {{ c.label }}：{{ formatMoney(c.from) }} → {{ formatMoney(c.to) }}
+              <el-tag v-if="c.posted" size="small" type="warning" effect="plain">已入账，将调整流水</el-tag>
+            </div>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="recalc.visible = false">取消</el-button>
+        <el-button type="primary" :loading="recalc.saving" :disabled="recalcStats.invalid > 0" @click="confirmRecalc">
+          确认计算（{{ recalcStats.changed }} 个项目有变化）
+        </el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-if="!sealed" v-model="add.visible" title="添加项目" width="760px" append-to-body draggable destroy-on-close align-center :close-on-click-modal="false">
       <el-input
         v-model="add.keyword"
@@ -360,6 +499,22 @@ onMounted(load);
   margin-left: 12px;
   font-size: 18px;
   color: var(--el-text-color-secondary);
+}
+/* 批量计算按钮与「新增项目」同一行，靠右 */
+.toolbar-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.recalc-change {
+  line-height: 1.8;
+}
+.recalc-same {
+  color: var(--el-text-color-secondary);
+}
+.recalc-invalid {
+  color: #f56c6c;
 }
 .summary-red {
   color: #f56c6c;

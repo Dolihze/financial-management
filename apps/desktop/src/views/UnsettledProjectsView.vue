@@ -12,9 +12,8 @@ import { computed, onMounted, reactive, ref } from 'vue';
 import { api } from '@/api';
 import { DEFAULT_PAGE_SIZE, MIN_PAGE_SIZE, PAGE_SIZES } from '@/utils/pagination';
 import { errorMessage, formatMoney, fromCents, toCents } from '@/utils/format';
-import {
-  calcFromContractPrice, CHEN_PEI_RATE, DEFAULT_RATES, QX_RECEIVED_RATE, loadRates, parseRate, rateToText, saveRates, SUBCONTRACT_MODES, type FormulaRates, type SubcontractMode
-} from '@/utils/projectFormula';
+import FormulaDialog from '@/components/FormulaDialog.vue';
+import { calcFromContractPrice, loadRates, type FormulaRates } from '@/utils/projectFormula';
 
 const rows = ref<Project[]>([]);
 const loading = ref(false);
@@ -200,38 +199,6 @@ async function remove(p: Project) {
 // ---------- 公式计算（与已结算项目的编辑弹窗共用同一套公式与费率设置） ----------
 const rates = ref<FormulaRates>(loadRates());
 const formulaVisible = ref(false);
-/** 弹窗里编辑中的费率文本（点「保存」才生效） */
-const rateForm = reactive<{ mode: SubcontractMode; rate: string; custom: string }>({ mode: 'rate', rate: '', custom: '' });
-const qxReceivedRateText = rateToText(QX_RECEIVED_RATE);
-const chenPeiRateText = rateToText(CHEN_PEI_RATE);
-
-function fillRateForm(r: FormulaRates) {
-  rateForm.mode = r.subcontractMode;
-  rateForm.rate = rateToText(r.subcontractRate);
-  rateForm.custom = fromCents(r.subcontractCustom);
-}
-function openFormula() {
-  fillRateForm(rates.value);
-  formulaVisible.value = true;
-}
-function saveFormula() {
-  const rate = parseRate(rateForm.rate);
-  if (rate === null) {
-    ElMessage.warning('费率请输入 0~1 之间的数，最多 4 位小数');
-    return;
-  }
-  if (!/^\d+(\.\d{1,2})?$/.test(rateForm.custom.trim())) {
-    ElMessage.warning('自定义分包费请输入非负金额，最多两位小数');
-    return;
-  }
-  rates.value = { subcontractMode: rateForm.mode, subcontractRate: rate, subcontractCustom: toCents(rateForm.custom.trim()) };
-  saveRates(rates.value);
-  formulaVisible.value = false;
-  ElMessage.success('公式已保存');
-}
-function resetFormula() {
-  fillRateForm(DEFAULT_RATES);
-}
 /** 按合同价和公式计算企信实收、企信支付下家、陈沛、企信利润 */
 function calculate() {
   if (!/^\d+(\.\d{1,2})?$/.test(form.contractPrice.trim())) {
@@ -246,6 +213,55 @@ function calculate() {
   ElMessage.success('已按公式计算，请确认后保存');
 }
 
+// ---------- 批量计算：勾选项目，按合同价和公式重算 企信实收 / 企信支付下家 / 陈沛 / 企信利润 ----------
+// 未结算项目没有入账（上海院已支付等标记都不涉及流水），所以这里只改项目上的金额，不影响记账流水
+const toolbarFormulaVisible = ref(false);
+const checked = ref<Project[]>([]); // 勾选的项目（跨分页保留，靠 row-key + reserve-selection）
+const tableRef = ref<{ clearSelection: () => void }>();
+
+type AmountField = 'qxReceived' | 'qxSubcontractFee' | 'chenPei' | 'qxProfit';
+const AMOUNT_FIELDS: Array<{ key: AmountField; label: string }> = [
+  { key: 'qxReceived', label: '企信实收' },
+  { key: 'qxSubcontractFee', label: '企信支付下家' },
+  { key: 'chenPei', label: '陈沛' },
+  { key: 'qxProfit', label: '企信利润' }
+];
+
+const recalc = reactive({ visible: false, saving: false });
+/** 预览行：每个勾选项目按当前公式算出的新金额，以及相对旧金额有变化的字段 */
+const recalcRows = computed(() =>
+  checked.value.map((p) => {
+    const r = calcFromContractPrice(p.contractPrice, rates.value);
+    const next: Record<AmountField, number> = {
+      qxReceived: r.qxReceived, qxSubcontractFee: r.qxSubcontractFee, chenPei: r.chenPei, qxProfit: r.qxProfit
+    };
+    const changes = AMOUNT_FIELDS.filter((f) => next[f.key] !== p[f.key]).map((f) => ({ ...f, from: p[f.key], to: next[f.key] }));
+    return { project: p, next, changes };
+  })
+);
+const recalcChanged = computed(() => recalcRows.value.filter((r) => r.changes.length > 0).length);
+
+function openRecalc() {
+  if (checked.value.length === 0) return ElMessage.warning('请先勾选要计算的项目');
+  rates.value = loadRates(); // 取最新保存的公式（可能在别处维护过）
+  recalc.visible = true;
+}
+
+async function confirmRecalc() {
+  recalc.saving = true;
+  try {
+    const res = await api.projects.batchRecalc(recalcRows.value.map((r) => ({ id: r.project.id, ...r.next })));
+    ElMessage.success(`已计算 ${res.projects.length} 个项目`);
+    recalc.visible = false;
+    tableRef.value?.clearSelection();
+    await load();
+  } catch (e) {
+    ElMessage.error(errorMessage(e));
+  } finally {
+    recalc.saving = false;
+  }
+}
+
 onMounted(load);
 </script>
 
@@ -253,6 +269,13 @@ onMounted(load);
   <div>
     <div class="page-toolbar">
       <el-button type="primary" icon="Plus" @click="openCreate">新建项目</el-button>
+      <!-- 批量计算：同一行靠右；勾选项目后按合同价与公式重算金额 -->
+      <span class="toolbar-right">
+        <el-button link type="primary" icon="Setting" @click="toolbarFormulaVisible = true">公式维护</el-button>
+        <el-button type="primary" plain icon="Cpu" :disabled="checked.length === 0" @click="openRecalc">
+          批量计算{{ checked.length ? `（${checked.length}）` : '' }}
+        </el-button>
+      </span>
     </div>
 
     <div class="summary-bar">
@@ -263,7 +286,17 @@ onMounted(load);
       </span>
     </div>
 
-    <el-table v-loading="loading" :data="pageRows" border class="project-table" empty-text="暂无项目，点击「新建项目」添加">
+    <el-table
+      ref="tableRef"
+      v-loading="loading"
+      :data="pageRows"
+      row-key="id"
+      border
+      class="project-table"
+      empty-text="暂无项目，点击「新建项目」添加"
+      @selection-change="checked = $event"
+    >
+      <el-table-column type="selection" width="50" :reserve-selection="true" />
       <el-table-column type="index" :index="rowIndex" label="序号" width="70" />
       <el-table-column prop="region" label="区域" min-width="110" show-overflow-tooltip />
       <el-table-column prop="name" label="项目名称" min-width="200" class-name="name-cell" />
@@ -324,7 +357,7 @@ onMounted(load);
           <el-input v-model="form.contractPrice" class="money-input"><template #prepend>¥</template></el-input>
           <div class="formula-bar">
             <el-button type="primary" plain size="small" icon="Cpu" @click="calculate">计算</el-button>
-            <el-button link type="primary" size="small" icon="Setting" @click="openFormula">公式维护</el-button>
+            <el-button link type="primary" size="small" icon="Setting" @click="formulaVisible = true">公式维护</el-button>
           </div>
         </el-form-item>
         <el-form-item label="企信实收" prop="qxReceived">
@@ -345,36 +378,49 @@ onMounted(load);
         <el-button type="primary" :loading="dlg.saving" @click="submit">保存</el-button>
       </template>
 
-      <el-dialog v-model="formulaVisible" title="公式维护" width="660px" append-to-body draggable destroy-on-close align-center>
-        <el-form label-width="190px" class="nowrap-label formula-form" @submit.prevent>
-          <el-form-item label="企信实收">
-            <span>= 合同价 × {{ qxReceivedRateText }}</span>
-          </el-form-item>
-          <el-form-item label="分包费计算方法">
-            <el-select v-model="rateForm.mode" style="width: 180px">
-              <el-option v-for="m in SUBCONTRACT_MODES" :key="m.value" :label="m.label" :value="m.value" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="企信支付下家">
-            <template v-if="rateForm.mode === 'rate'">
-              <span>= 企信实收 ×&nbsp;</span>
-              <el-input v-model="rateForm.rate" style="width: 130px" placeholder="0.75" />
-            </template>
-            <el-input v-else v-model="rateForm.custom" style="width: 220px" placeholder="0.00"><template #prepend>¥</template></el-input>
-          </el-form-item>
-          <el-form-item label="陈沛">
-            <span>= 企信实收 × {{ chenPeiRateText }}</span>
-          </el-form-item>
-          <el-form-item label="企信利润">
-            <span>= 企信实收 − 企信支付下家 − 陈沛</span>
-          </el-form-item>
-        </el-form>
-        <template #footer>
-          <el-button @click="resetFormula">恢复默认</el-button>
-          <el-button @click="formulaVisible = false">取消</el-button>
-          <el-button type="primary" @click="saveFormula">保存</el-button>
+      <FormulaDialog v-model="formulaVisible" :rates="rates" @update:rates="(r) => (rates = r)" />
+    </el-dialog>
+
+    <FormulaDialog v-model="toolbarFormulaVisible" :rates="rates" @update:rates="(r) => (rates = r)" />
+
+    <el-dialog
+      v-model="recalc.visible"
+      title="批量计算"
+      width="900px"
+      append-to-body
+      draggable
+      destroy-on-close
+      align-center
+      :close-on-click-modal="false"
+    >
+      <el-alert type="info" show-icon :closable="false" style="margin-bottom: 12px">
+        <template #title>
+          将按各项目的合同价和当前公式重算 企信实收、企信支付下家、陈沛、企信利润（合同价不变）。
         </template>
-      </el-dialog>
+        未结算项目还没有入账，只修改项目上的金额，不影响记账流水。
+      </el-alert>
+      <el-table :data="recalcRows" border max-height="380" empty-text="没有勾选项目">
+        <el-table-column label="项目名称" min-width="200" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.project.name }}</template>
+        </el-table-column>
+        <el-table-column label="合同价" width="120" align="right">
+          <template #default="{ row }">{{ formatMoney(row.project.contractPrice) }}</template>
+        </el-table-column>
+        <el-table-column label="金额变化（旧 → 新）" min-width="360">
+          <template #default="{ row }">
+            <div v-if="row.changes.length === 0" class="recalc-same">金额没有变化</div>
+            <div v-for="c in row.changes" :key="c.key" class="recalc-change">
+              {{ c.label }}：{{ formatMoney(c.from) }} → {{ formatMoney(c.to) }}
+            </div>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="recalc.visible = false">取消</el-button>
+        <el-button type="primary" :loading="recalc.saving" @click="confirmRecalc">
+          确认计算（{{ recalcChanged }} 个项目有变化）
+        </el-button>
+      </template>
     </el-dialog>
   </div>
 </template>
@@ -397,6 +443,19 @@ onMounted(load);
 }
 .summary-label {
   margin-right: 8px;
+  color: var(--el-text-color-secondary);
+}
+/* 批量计算按钮与「新建项目」同一行，靠右 */
+.toolbar-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.recalc-change {
+  line-height: 1.8;
+}
+.recalc-same {
   color: var(--el-text-color-secondary);
 }
 .summary-red {

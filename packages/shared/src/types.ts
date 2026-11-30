@@ -273,6 +273,21 @@ export interface UpdateProjectInput {
   postingDate?: string;
 }
 
+/** 批量重算的一项：金额为整数分（由前端按合同价与公式算出）；合同价与是/否标记不变 */
+export interface BatchRecalcItem {
+  id: string;
+  qxReceived: number;
+  qxSubcontractFee: number;
+  chenPei: number;
+  qxProfit: number;
+}
+
+/** 批量重算结果：更新后的项目，以及被同步调整金额的入账流水笔数 */
+export interface BatchRecalcResult {
+  projects: Project[];
+  adjustedTransactions: number;
+}
+
 /** 批次的相关文件（图片/PDF/其他文件）：文件存在本机磁盘，这里只是元数据 */
 export interface BatchAttachment {
   id: string;

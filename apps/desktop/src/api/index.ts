@@ -22,6 +22,8 @@ import type {
   TransactionAttachment,
   UpdateContractInput,
   UpdateProjectInput,
+  BatchRecalcItem,
+  BatchRecalcResult,
   TransactionType
 } from '@fm/shared';
 import { del, get, getBaseUrl, patch, post, upload } from './http';
@@ -139,6 +141,8 @@ export const api = {
     /** 新建项目：不归属合同（出现在未结算项目表）、上海院已支付 = 否 */
     create: (body: CreateProjectInput) => post<Project>('/api/projects', body),
     update: (id: string, body: UpdateProjectInput) => patch<Project>(`/api/projects/${id}`, body),
+    /** 批量重算金额：已入账字段会同步调整对应流水的金额并在流水备注留下记录；整批同一事务 */
+    batchRecalc: (items: BatchRecalcItem[]) => post<BatchRecalcResult>('/api/projects/batch-recalc', { items }),
     /** 「删除」：后端只归档，不物理删除 */
     archive: (id: string) => post<Project>(`/api/projects/${id}/archive`),
     importTemplateUrl: () => `${getBaseUrl()}/api/projects/import/template`,

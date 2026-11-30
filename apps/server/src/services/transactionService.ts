@@ -5,6 +5,7 @@ import {
   TRANSACTION_SUB_TYPES,
   TRANSACTION_TYPE_SUB_TYPES,
   TRANSACTION_TYPE_LABELS,
+  fromCents,
   isInflow,
   type CreateTransactionInput,
   type Transaction,
@@ -53,6 +54,9 @@ export interface TransactionQuery {
   limit?: number;
   offset?: number;
 }
+
+/** 备注里的金额文本：整数分 -> 「元」两位小数（金额转换统一走 @fm/shared，不做浮点运算） */
+const centsText = (cents: number): string => fromCents(cents);
 
 /** 导入去重指纹：日期 + 类型 + 金额 + 往来单位 + 账户 */
 export function makeFingerprint(parts: {
@@ -297,6 +301,34 @@ export class TransactionService {
       });
     })();
     return this.get(id);
+  }
+
+  /**
+   * 在调用方的事务内调整一笔「项目入账流水」的金额（仅供项目入账字段的金额变化使用，不对外开放）：
+   * - 分录金额改为新值（保持原来的收入/支出方向与账户）；余额由流水推导，随之变化；
+   * - 在流水备注末尾追加一行修改记录，保证每次修改都能在记账流水里看到；
+   * - 写 tx 审计（含修改前后的金额与原因）。
+   * 金额没变时什么都不做并返回 false。
+   */
+  adjustAmountWithinTx(id: string, newAmount: number, reason: string): boolean {
+    if (!Number.isInteger(newAmount) || newAmount <= 0) throw new AppError('金额必须为大于 0 的整数分');
+    const tx = this.get(id);
+    const line = tx.lines[0];
+    if (!line || tx.lines.length !== 1) throw new AppError('流水分录异常，无法调整金额', 409, 'TX_LINES_INVALID');
+    const oldAmount = Math.abs(line.amount);
+    if (oldAmount === newAmount) return false;
+    const signed = line.amount < 0 ? -newAmount : newAmount;
+    const stamp = nowIso();
+    const record = `[${stamp.slice(0, 16).replace('T', ' ')}] 金额由 ${centsText(oldAmount)} 调整为 ${centsText(newAmount)}（${reason}）`;
+    const note = tx.note ? `${tx.note}\n${record}` : record;
+    this.db.prepare('UPDATE tx_line SET amount = ? WHERE id = ?').run(signed, line.id);
+    this.db.prepare('UPDATE tx SET note = ?, updated_at = ?, version = version + 1 WHERE id = ?').run(note, stamp, id);
+    writeAudit(this.db, this.deviceId, 'tx', id, 'adjust_amount', {
+      before: { amount: oldAmount, note: tx.note },
+      after: { amount: newAmount, note },
+      reason
+    });
+    return true;
   }
 
   /**

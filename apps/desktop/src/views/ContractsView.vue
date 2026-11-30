@@ -424,7 +424,7 @@ onMounted(load);
 }
 .total {
   font-size: 22px;
-  color: #f56c6c;
+  color: #67c23a;
 }
 .hint {
   margin-left: 12px;

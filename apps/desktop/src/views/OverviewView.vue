@@ -159,8 +159,8 @@ onMounted(() => {
 
     <div class="stat-row">
       <el-card shadow="never" class="stat-card"><el-statistic title="公司现有资金" :value="formatMoney(data.totalBalance)" value-style="color: var(--el-color-primary)" /></el-card>
-      <el-card shadow="never" class="stat-card"><el-statistic title="收入" :value="formatMoney(period?.income ?? 0)" value-style="color: #f56c6c" /></el-card>
-      <el-card shadow="never" class="stat-card"><el-statistic title="支出" :value="formatMoney(period?.expense ?? 0)" value-style="color: #67c23a" /></el-card>
+      <el-card shadow="never" class="stat-card"><el-statistic title="收入" :value="formatMoney(period?.income ?? 0)" value-style="color: #67c23a" /></el-card>
+      <el-card shadow="never" class="stat-card"><el-statistic title="支出" :value="formatMoney(period?.expense ?? 0)" value-style="color: #f56c6c" /></el-card>
       <!-- 别人欠企信的（借款未还余额）/ 贷款（未还余额）：分开统计，按往来单位列出，不受时间段影响 -->
       <el-card shadow="never" class="stat-card"><el-statistic title="别人欠企信的" :value="formatMoney(data.borrow.total)" /></el-card>
       <el-card shadow="never" class="stat-card"><el-statistic title="贷款" :value="formatMoney(data.loan.total)" /></el-card>
@@ -396,9 +396,9 @@ onMounted(() => {
   flex: none;
 }
 .amount-income {
-  color: #f56c6c;
+  color: #67c23a;
 }
 .amount-expense {
-  color: #67c23a;
+  color: #f56c6c;
 }
 </style>

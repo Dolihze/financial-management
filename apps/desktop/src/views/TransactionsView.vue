@@ -779,11 +779,11 @@ onMounted(load);
   font-size: 16px;
   line-height: 1.5;
 }
-/* 收入红、支出绿 */
+/* 收入绿、支出红 */
 .tx-income {
-  color: #f56c6c;
+  color: #67c23a;
 }
 .tx-expense {
-  color: #67c23a;
+  color: #f56c6c;
 }
 </style>

@@ -139,11 +139,11 @@ const totals = computed(() => {
   return t;
 });
 const summaryItems = computed(() => [
-  { label: '合同价', value: totals.value.contractPrice, color: 'red' },
-  { label: '企信实收', value: totals.value.qxReceived, color: 'red' },
-  { label: '企信支付下家', value: totals.value.qxSubcontractFee, color: 'green' },
-  { label: '陈沛', value: totals.value.chenPei, color: 'green' },
-  { label: '企信利润', value: totals.value.qxProfit, color: 'red' }
+  { label: '合同价', value: totals.value.contractPrice, color: 'green' },
+  { label: '企信实收', value: totals.value.qxReceived, color: 'green' },
+  { label: '企信支付下家', value: totals.value.qxSubcontractFee, color: 'red' },
+  { label: '陈沛', value: totals.value.chenPei, color: 'red' },
+  { label: '企信利润', value: totals.value.qxProfit, color: 'green' }
 ]);
 // ---------- 编辑项目（弹窗）：原项目详情页的全部功能；保存/删除后刷新本页 ----------
 const edit = reactive({ visible: false, projectId: '' });

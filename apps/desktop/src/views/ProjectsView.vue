@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Batch, ContractDetail, Project } from '@fm/shared';
+import { PROJECT_AREAS, type Batch, type ContractDetail, type Project } from '@fm/shared';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -69,11 +69,11 @@ watch(contractId, () => {
 });
 
 /** 下拉筛选：每列已选值（空数组 = 不筛选）。选项来自当前数据，去重后排序 */
-type FilterKey = 'region' | 'shPaid' | 'paidSubcontractor' | 'paidChenPei';
-type FlagFilterKey = Exclude<FilterKey, 'region'>;
+type FilterKey = 'area' | 'region' | 'shPaid' | 'paidSubcontractor' | 'paidChenPei';
+type FlagFilterKey = Exclude<FilterKey, 'area' | 'region'>;
 const FLAG_FILTER_KEYS: FilterKey[] = ['shPaid', 'paidSubcontractor', 'paidChenPei'];
 const selected = reactive<Record<FilterKey, unknown[]>>({
-  region: [], shPaid: [], paidSubcontractor: [], paidChenPei: []
+  area: [], region: [], shPaid: [], paidSubcontractor: [], paidChenPei: []
 });
 
 const EMPTY = '__empty__'; // 空值（未填写）的筛选项
@@ -88,6 +88,8 @@ function optionsOf(key: 'region') {
   return opts;
 }
 const regionFilters = computed(() => optionsOf('region'));
+// 区域只有固定的两个值，选项不依赖当前数据
+const areaFilters = PROJECT_AREAS.map((a) => ({ text: a, value: a }));
 const yesNoFilters = [
   { text: '是', value: true },
   { text: '否', value: false }
@@ -108,8 +110,6 @@ const filtered = computed(() =>
 const pageSize = ref(DEFAULT_PAGE_SIZE);
 const currentPage = ref(1);
 const pageRows = computed(() => filtered.value.slice((currentPage.value - 1) * pageSize.value, currentPage.value * pageSize.value));
-/** 序号跨页连续：第 2 页从 31 开始 */
-const rowIndex = (i: number) => (currentPage.value - 1) * pageSize.value + i + 1;
 
 function onFilterChange(filters: Record<string, unknown[]>) {
   for (const [col, vals] of Object.entries(filters)) {
@@ -339,9 +339,8 @@ onMounted(load);
       @selection-change="checked = $event"
     >
       <el-table-column v-if="!sealed" type="selection" width="50" :reserve-selection="true" />
-      <el-table-column type="index" :index="rowIndex" label="序号" width="70" />
-
-      <el-table-column prop="region" column-key="region" label="区域" width="96" :filters="regionFilters" :filter-method="() => true" filter-multiple />
+      <el-table-column prop="area" column-key="area" label="区域" width="120" :filters="areaFilters" :filter-method="() => true" filter-multiple />
+      <el-table-column prop="region" column-key="region" label="地市" width="96" :filters="regionFilters" :filter-method="() => true" filter-multiple />
       <el-table-column prop="name" label="项目名称" min-width="200" class-name="name-cell" />
       <el-table-column label="合同价" width="130">
         <template #default="{ row }">{{ formatMoney(row.contractPrice) }}</template>
@@ -452,7 +451,7 @@ onMounted(load);
       <el-input
         v-model="add.keyword"
         clearable
-        placeholder="按项目名称 / 区域筛选（仅显示未结算项目：尚未归入合同）"
+        placeholder="按项目名称 / 地市筛选（仅显示未结算项目：尚未归入合同）"
         style="margin-bottom: 8px"
       />
       <el-table
@@ -465,7 +464,7 @@ onMounted(load);
         @selection-change="picked = $event"
       >
         <el-table-column type="selection" width="50" :reserve-selection="true" />
-        <el-table-column prop="region" label="区域" width="80" />
+        <el-table-column prop="region" label="地市" width="80" />
         <el-table-column prop="name" label="项目名称" min-width="220" show-overflow-tooltip />
         <el-table-column label="企信实收" width="150" align="right">
           <template #default="{ row }">{{ formatMoney(row.qxReceived) }}</template>

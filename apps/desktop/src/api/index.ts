@@ -135,7 +135,7 @@ export const api = {
       const qs = q.toString();
       return get<Project[]>(qs ? `/api/projects?${qs}` : '/api/projects');
     },
-    /** 已有的区域（去重），供下拉选择 */
+    /** 已有的地市（去重），供下拉选择 */
     regions: () => get<string[]>('/api/projects/regions'),
     get: (id: string) => get<Project>(`/api/projects/${id}`),
     /** 新建项目：不归属合同（出现在未结算项目表）、上海院已支付 = 否 */

@@ -208,6 +208,37 @@ describe('已有数据库自动升级（以后改字段不需要删库重建）'
     db.close();
   });
 
+  it('v3 -> v4：项目新增 area，已有项目全部回填「甘肃电信」，只允许甘肃电信 / 安徽铁通，其他数据不丢', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fm-upgrade-v4-'));
+    dirs.push(dir);
+    const path = join(dir, 'finance.db');
+
+    const old = new Database(path);
+    old.pragma('journal_mode = WAL');
+    old.pragma('foreign_keys = ON');
+    old.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)');
+    for (const m of migrations.filter((x) => x.version <= 3)) {
+      old.exec(m.sql);
+      old.prepare('INSERT INTO schema_migrations VALUES (?,?,?)').run(m.version, m.name, NOW);
+    }
+    const insP = (id: string, name: string, archived: number) =>
+      old.prepare(`INSERT INTO project (id,contract_no,region,name,contract_price,archived,created_at,updated_at,device_id) VALUES (?,'','天水',?,12345,?,?,?,'d')`).run(id, name, archived, NOW, NOW);
+    insP('p1', '甲', 0);
+    insP('p2', '乙', 1); // 已归档的也要回填
+    expect(columns(old, 'project')).not.toContain('area');
+    old.close();
+
+    const db = openDatabase(path);
+    expect(columns(db, 'project')).toContain('area');
+    expect(db.prepare('SELECT id, area, region, name, contract_price FROM project ORDER BY id').all()).toEqual([
+      { id: 'p1', area: '甘肃电信', region: '天水', name: '甲', contract_price: 12345 },
+      { id: 'p2', area: '甘肃电信', region: '天水', name: '乙', contract_price: 12345 }
+    ]);
+    expect(() => db.prepare("UPDATE project SET area = '安徽铁通' WHERE id = 'p1'").run()).not.toThrow();
+    expect(() => db.prepare("UPDATE project SET area = '别的' WHERE id = 'p1'").run()).toThrow();
+    db.close();
+  });
+
   it('新增迁移的约定：版本号从 1 开始连续递增，没有重复或跳号', () => {
     const versions = migrations.map((m) => m.version).sort((a, b) => a - b);
     expect(versions).toEqual(versions.map((_, i) => i + 1));

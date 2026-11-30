@@ -54,14 +54,14 @@ async function load() {
   }
 }
 
-// 同一组件下切换批次（路由参数变化）时重新加载，并回到第一页、清空区域筛选
+// 同一组件下切换批次（路由参数变化）时重新加载，并回到第一页、清空地市筛选
 watch(batchId, () => {
   currentPage.value = 1;
   selectedRegions.value = [];
   load();
 });
 
-// ---------- 区域下拉筛选（表头漏斗，多选；合同含多个区域，命中任一即显示） ----------
+// ---------- 地市下拉筛选（表头漏斗，多选；合同含多个地市，命中任一即显示） ----------
 const selectedRegions = ref<string[]>([]);
 const regionFilters = computed(() => {
   const set = new Set(contracts.value.flatMap((c) => c.regions));
@@ -262,7 +262,7 @@ onMounted(load);
       </el-table-column>
       <el-table-column
         column-key="region"
-        label="区域"
+        label="地市"
         min-width="200"
         show-overflow-tooltip
         :filters="regionFilters"
@@ -330,7 +330,7 @@ onMounted(load);
         </el-form-item>
         <el-form-item label="选择项目">
           <div class="pick">
-            <el-input v-model="keyword" clearable placeholder="按项目名称 / 区域筛选（仅显示未结算项目：尚未归入合同）" style="margin-bottom: 8px" />
+            <el-input v-model="keyword" clearable placeholder="按项目名称 / 地市筛选（仅显示未结算项目：尚未归入合同）" style="margin-bottom: 8px" />
             <el-table
               v-loading="dlg.loading"
               :data="shown"
@@ -341,7 +341,7 @@ onMounted(load);
               @selection-change="onSelectionChange"
             >
               <el-table-column type="selection" width="50" :reserve-selection="true" />
-              <el-table-column prop="region" label="区域" width="80" />
+              <el-table-column prop="region" label="地市" width="80" />
               <el-table-column prop="name" label="项目名称" min-width="220" show-overflow-tooltip />
               <el-table-column label="企信实收" width="160" align="right">
                 <template #default="{ row }">{{ formatMoney(row.qxReceived) }}</template>

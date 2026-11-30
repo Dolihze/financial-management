@@ -66,11 +66,13 @@ describe('账户类型与字段', () => {
  * 导入测试默认表头：不含可选列「上海院已支付」（缺列 = 不涉及）；
  * 完整表头（与导入模板一致）见 PROJECT_HEADERS_FULL。是否结算由「合同编号」是否有值决定。
  */
-const PROJECT_HEADERS = ['合同编号', '批次', '区域', '项目名称', '合同价', '企信实收', '企信支付下家', '陈沛', '企信利润', '支付下家', '支付陈沛', '备注'];
+const PROJECT_HEADERS = ['合同编号', '批次', '地市', '项目名称', '合同价', '企信实收', '企信支付下家', '陈沛', '企信利润', '支付下家', '支付陈沛', '备注'];
 const PROJECT_HEADERS_FULL = [
-  '合同编号', '批次', '区域', '项目名称', '合同价', '企信实收', '企信支付下家', '陈沛', '企信利润',
+  '合同编号', '批次', '地市', '项目名称', '合同价', '企信实收', '企信支付下家', '陈沛', '企信利润',
   '上海院已支付', '支付下家', '支付陈沛', '备注'
 ];
+/** 导入模板的实际表头：在 PROJECT_HEADERS_FULL 的基础上多了「区域」列（甘肃电信 / 安徽铁通，在「批次」后、「地市」前） */
+const PROJECT_TEMPLATE_HEADERS = [...PROJECT_HEADERS_FULL.slice(0, 2), '区域', ...PROJECT_HEADERS_FULL.slice(2)];
 
 /** 项目导入 Excel：第 1 行表头，第 2 行合计（项目名称为「合计」），之后为数据 */
 async function projectXlsx(rows: unknown[][], headers: string[] = PROJECT_HEADERS): Promise<Buffer> {
@@ -332,7 +334,7 @@ describe('项目管理（Excel 导入）', () => {
     });
   });
 
-  describe('只有部分列的 Excel（如未结算项目：区域 / 项目名称 / 合同价 / 备注）', () => {
+  describe('只有部分列的 Excel（如未结算项目：地市 / 项目名称 / 合同价 / 备注）', () => {
     /** 任意表头的 Excel，不带合计行 */
     async function sheet(headers: string[], rows: unknown[][]): Promise<Buffer> {
       const wb = new ExcelJS.Workbook();
@@ -345,8 +347,41 @@ describe('项目管理（Excel 导入）', () => {
     const list = async () =>
       (await ctx.app.inject({ url: '/api/projects' })).json() as Array<Record<string, unknown> & { id: string; name: string }>;
 
-    it('只有「区域 / 项目名称 / 合同价 / 备注」4 列可直接导入：新增项目，其余字段取默认值，备注被保存', async () => {
-      const res = await commit(await sheet(['区域', '项目名称', '合同价', '备注'], [
+    it('「区域」列：只能是甘肃电信 / 安徽铁通；空单元格 = 甘肃电信；没有这一列则新增为甘肃电信、更新时保持原值', async () => {
+      // 没有「区域」列：新增 -> 默认甘肃电信
+      expect((await commit(await sheet(['项目名称', '合同价'], [['甲', 100]]))).statusCode).toBe(201);
+      expect((await list()).find((p) => p.name === '甲')).toMatchObject({ area: '甘肃电信' });
+      // 有这一列：按单元格；空 = 甘肃电信
+      expect((await commit(await sheet(['区域', '项目名称', '合同价'], [['安徽铁通', '乙', 100], ['', '丙', 100]]))).statusCode).toBe(201);
+      expect((await list()).find((p) => p.name === '乙')).toMatchObject({ area: '安徽铁通' });
+      expect((await list()).find((p) => p.name === '丙')).toMatchObject({ area: '甘肃电信' });
+      // 更新已有项目时没有「区域」列：保持原值
+      expect((await commit(await sheet(['项目名称', '合同价'], [['乙', 200]]))).statusCode).toBe(201);
+      expect((await list()).find((p) => p.name === '乙')).toMatchObject({ area: '安徽铁通', contractPrice: 20_000 });
+      // 不支持的区域：按行报错，整批不入库
+      const bad = await ctx.app.inject({ method: 'POST', url: importUrl('preview'), ...multipart(await sheet(['区域', '项目名称', '合同价'], [['陇南', '丁', 1], ['安徽铁通', '戊', 1]])) });
+      expect(bad.json().errors).toEqual([{ row: 2, message: expect.stringContaining('区域「陇南」不支持') }]);
+      expect((await commit(await sheet(['区域', '项目名称', '合同价'], [['陇南', '丁', 1]]))).statusCode).toBe(422);
+      expect((await list()).find((p) => p.name === '丁')).toBeUndefined();
+    });
+
+    it('项目区域：新建默认甘肃电信，可指定安徽铁通；编辑可改、省略保持；非法值 400', async () => {
+      const body = { region: '合肥', name: '区域项目', contractPrice: 100, qxReceived: 0, qxSubcontractFee: 0, chenPei: 0, qxProfit: 0 };
+      const a = (await post('/api/projects', body)).json() as { id: string; area: string };
+      expect(a.area).toBe('甘肃电信');
+      const b = (await post('/api/projects', { ...body, name: '铁通项目', area: '安徽铁通' })).json() as { id: string; area: string };
+      expect(b.area).toBe('安徽铁通');
+      expect((await post('/api/projects', { ...body, name: '非法', area: '别处' })).statusCode).toBe(400);
+
+      const patch = (id: string, extra: object) =>
+        ctx.app.inject({ method: 'PATCH', url: `/api/projects/${id}`, payload: { ...body, name: id === a.id ? '区域项目' : '铁通项目', paidSubcontractor: false, paidChenPei: false, ...extra } });
+      expect((await patch(a.id, { area: '安徽铁通' })).json()).toMatchObject({ area: '安徽铁通' });
+      expect((await patch(a.id, {})).json()).toMatchObject({ area: '安徽铁通' }); // 省略 = 保持
+      expect((await patch(b.id, { area: '别处' })).statusCode).toBe(400);
+    });
+
+    it('只有「地市 / 项目名称 / 合同价 / 备注」4 列可直接导入：新增项目，其余字段取默认值，备注被保存', async () => {
+      const res = await commit(await sheet(['地市', '项目名称', '合同价', '备注'], [
         ['陇南', '礼县光网项目', '118000', ''],
         ['天水', '麦积基站项目', 13000.5, '加急']
       ]));
@@ -363,7 +398,7 @@ describe('项目管理（Excel 导入）', () => {
     });
 
     it('项目名称、合同价是必填列：缺列 422；列在但合同价写错/名称为空按行报错', async () => {
-      const noPrice = await ctx.app.inject({ method: 'POST', url: importUrl('preview'), ...multipart(await sheet(['区域', '项目名称'], [['陇南', 'x']])) });
+      const noPrice = await ctx.app.inject({ method: 'POST', url: importUrl('preview'), ...multipart(await sheet(['地市', '项目名称'], [['陇南', 'x']])) });
       expect(noPrice.statusCode).toBe(422);
       expect(noPrice.json()).toMatchObject({ code: 'IMPORT_HEADER_MISSING', message: expect.stringContaining('合同价') });
 
@@ -382,8 +417,8 @@ describe('项目管理（Excel 导入）', () => {
       const before = (await list())[0]!;
       expect(before).toMatchObject({ contractNo: 'HT-1', batchNo: 7, region: '兰州', qxReceived: 80_000, shPaid: false, note: '原备注' });
 
-      // 再用只有 4 列的文件更新：只改区域、合同价、备注
-      const res = await commit(await sheet(['区域', '项目名称', '合同价', '备注'], [['白银', '已有项目', 2000, '新备注']]));
+      // 再用只有 4 列的文件更新：只改地市、合同价、备注
+      const res = await commit(await sheet(['地市', '项目名称', '合同价', '备注'], [['白银', '已有项目', 2000, '新备注']]));
       expect(res.json()).toMatchObject({ created: 0, updated: 1 });
       const after = (await list())[0]!;
       expect(after).toMatchObject({
@@ -397,8 +432,8 @@ describe('项目管理（Excel 导入）', () => {
 
     it('「没有这一列」和「有这一列但单元格为空」不同：后者是明确的置空/置零', async () => {
       await commit(await projectXlsx([['HT-1', '第7批', '兰州', '已有项目', 1000, 800, 400, 50, 350, '是', '否', '原备注']]));
-      // 有「区域」「备注」「企信实收」列但单元格为空 -> 清空
-      await commit(await sheet(['项目名称', '合同价', '区域', '备注', '企信实收'], [['已有项目', 1000, '', '', '']]));
+      // 有「地市」「备注」「企信实收」列但单元格为空 -> 清空
+      await commit(await sheet(['项目名称', '合同价', '地市', '备注', '企信实收'], [['已有项目', 1000, '', '', '']]));
       expect((await list())[0]).toMatchObject({ region: '', note: '', qxReceived: 0, qxProfit: 35_000, batchNo: 7, contractNo: 'HT-1' });
     });
 
@@ -434,7 +469,7 @@ describe('项目管理（Excel 导入）', () => {
       await commit(await sheet(['项目名称', '合同价'], [['旧项目', 1]]));
       const pv = await ctx.app.inject({
         method: 'POST', url: importUrl('preview'),
-        ...multipart(await sheet(['区域', '项目名称', '合同价', '备注'], [['a', '旧项目', 2, ''], ['b', '新项目', 3, '']]))
+        ...multipart(await sheet(['地市', '项目名称', '合同价', '备注'], [['a', '旧项目', 2, ''], ['b', '新项目', 3, '']]))
       });
       expect(pv.statusCode).toBe(200);
       expect(pv.json()).toMatchObject({ total: 2, toCreate: 1, toUpdate: 1, errors: [] });
@@ -1053,7 +1088,7 @@ describe('项目管理（Excel 导入）', () => {
     expect(tpl.statusCode).toBe(200);
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(tpl.rawPayload as unknown as ArrayBuffer);
-    expect(wb.worksheets[0]!.getRow(1).values).toEqual([undefined, ...PROJECT_HEADERS_FULL]);
+    expect(wb.worksheets[0]!.getRow(1).values).toEqual([undefined, ...PROJECT_TEMPLATE_HEADERS]);
     // 模板本身必须能被导入
     const m = multipart(Buffer.from(tpl.rawPayload));
     expect((await ctx.app.inject({ method: 'POST', url: importUrl('commit'), ...m })).json()).toMatchObject({ created: 2 });

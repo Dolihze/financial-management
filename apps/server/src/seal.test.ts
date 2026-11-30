@@ -26,7 +26,7 @@ function multipart(file: Buffer, filename = 'a.xlsx', contentType = 'application
 }
 
 async function projectXlsx(rows: unknown[][]): Promise<Buffer> {
-  const headers = ['合同编号', '批次', '区域', '项目名称', '合同价'];
+  const headers = ['合同编号', '批次', '地市', '项目名称', '合同价'];
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('s');
   ws.addRow(headers);

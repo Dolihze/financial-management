@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import type { Account, Contract, Project, ProjectPostingKind } from '@fm/shared';
+import {
+  DEFAULT_PROJECT_AREA,
+  PROJECT_AREAS,
+  type Account,
+  type Contract,
+  type Project,
+  type ProjectArea,
+  type ProjectPostingKind
+} from '@fm/shared';
 import { ElDatePicker, ElMessage, ElMessageBox, ElOption, ElSelect, type FormInstance, type FormRules } from 'element-plus';
 import { computed, h, reactive, ref, watch } from 'vue';
 import { api } from '@/api';
@@ -47,7 +55,7 @@ const adjustedPosted = computed(() => {
 });
 
 const accounts = ref<Account[]>([]);
-/** 可选的合同（下拉）与已有区域（下拉）；批次号随所选合同显示，不单独编辑 */
+/** 可选的合同（下拉）与已有地市（下拉）；批次号随所选合同显示，不单独编辑 */
 const contracts = ref<Contract[]>([]);
 const regionOptions = ref<string[]>([]);
 const accountId = ref<string>('');
@@ -57,6 +65,7 @@ const postingDate = ref<string>(today());
 /** 表单里金额用「元」的字符串编辑，提交时用 toCents 转整数分，不做浮点运算 */
 interface FormState {
   contractId: string;
+  area: ProjectArea;
   region: string;
   name: string;
   contractPrice: string;
@@ -73,7 +82,7 @@ const form = reactive<FormState>(emptyForm());
 
 function emptyForm(): FormState {
   return {
-    contractId: '', region: '', name: '',
+    contractId: '', area: DEFAULT_PROJECT_AREA, region: '', name: '',
     contractPrice: '0.00', qxReceived: '0.00', qxSubcontractFee: '0.00', chenPei: '0.00', qxProfit: '0.00',
     shPaid: false, paidSubcontractor: false, paidChenPei: false, note: ''
   };
@@ -81,7 +90,7 @@ function emptyForm(): FormState {
 
 function fillForm(p: Project) {
   Object.assign(form, {
-    contractId: p.contractId ?? '', region: p.region, name: p.name,
+    contractId: p.contractId ?? '', area: p.area, region: p.region, name: p.name,
     contractPrice: fromCents(p.contractPrice), qxReceived: fromCents(p.qxReceived),
     qxSubcontractFee: fromCents(p.qxSubcontractFee), chenPei: fromCents(p.chenPei), qxProfit: fromCents(p.qxProfit),
     shPaid: p.shPaid,
@@ -115,7 +124,7 @@ const contractOptions = computed(() => {
   }
   return contracts.value;
 });
-/** 区域下拉选项：已有区域 + 当前输入值（新输入的区域也要能显示） */
+/** 地市下拉选项：已有地市 + 当前输入值（新输入的地市也要能显示） */
 const regionChoices = computed(() =>
   form.region && !regionOptions.value.includes(form.region) ? [...regionOptions.value, form.region] : regionOptions.value
 );
@@ -134,7 +143,7 @@ const dirty = computed(() => {
     try { return toCents(s || '0'); } catch { return NaN; }
   };
   return (
-    form.contractId !== (p.contractId ?? '') || form.region !== p.region || form.name !== p.name ||
+    form.contractId !== (p.contractId ?? '') || form.area !== p.area || form.region !== p.region || form.name !== p.name ||
     cents(form.contractPrice) !== p.contractPrice || cents(form.qxReceived) !== p.qxReceived ||
     cents(form.qxSubcontractFee) !== p.qxSubcontractFee || cents(form.chenPei) !== p.chenPei || cents(form.qxProfit) !== p.qxProfit ||
     form.shPaid !== p.shPaid ||
@@ -331,6 +340,7 @@ async function save() {
     project.value = await api.projects.update(id.value, {
       // 未归入合同的项目不能在这里选合同（下拉禁用），所以不带 contractId
       ...(form.contractId ? { contractId: form.contractId } : {}),
+      area: form.area,
       region: form.region.trim(),
       name: form.name.trim(),
       contractPrice: toCents(form.contractPrice),
@@ -433,7 +443,12 @@ function calculate() {
         <el-form-item label="批次号">
           <el-input class="short-input" :model-value="batchText" disabled />
         </el-form-item>
-        <el-form-item label="区域" prop="region">
+        <el-form-item label="区域" prop="area">
+          <el-select v-model="form.area" class="short-input">
+            <el-option v-for="a in PROJECT_AREAS" :key="a" :value="a" :label="a" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="地市" prop="region">
           <el-select
             v-model="form.region"
             class="short-input"
@@ -441,7 +456,7 @@ function calculate() {
             allow-create
             default-first-option
             clearable
-            placeholder="请选择或输入区域"
+            placeholder="请选择或输入地市"
           >
             <el-option v-for="r in regionChoices" :key="r" :value="r" :label="r" />
           </el-select>
@@ -512,7 +527,7 @@ function calculate() {
 .money-input {
   width: 240px;
 }
-/* 合同编号 / 批次号 / 区域：宽度约为原来的 1/3 */
+/* 合同编号 / 批次号 / 地市：宽度约为原来的 1/3 */
 .short-input {
   width: 240px;
 }

@@ -205,7 +205,9 @@ export interface Project {
    * 未归入合同、或合同属于「未分批」兜底批次时为 null。不能通过项目接口修改，改批次请移动合同。
    */
   batchNo: number | null;
-  /** 区域 */
+  /** 区域（枚举，见 PROJECT_AREAS；已有项目默认甘肃电信） */
+  area: ProjectArea;
+  /** 地市（原「区域」） */
   region: string;
   name: string;
   /** 合同价（分） */
@@ -234,6 +236,11 @@ export interface Project {
   updatedAt: string;
 }
 
+/** 项目的「区域」：目前仅支持这两个值，第一个为默认值 */
+export const PROJECT_AREAS = ['甘肃电信', '安徽铁通'] as const;
+export type ProjectArea = (typeof PROJECT_AREAS)[number];
+export const DEFAULT_PROJECT_AREA: ProjectArea = PROJECT_AREAS[0];
+
 /** 项目三个会入账的「是/否」字段（qx_received 对应「上海院已支付」，收入，金额取企信实收），对应的记账方向与金额列 */
 export const PROJECT_POSTING_KINDS = ['qx_received', 'paid_subcontractor', 'paid_chen_pei'] as const;
 export type ProjectPostingKind = (typeof PROJECT_POSTING_KINDS)[number];
@@ -248,6 +255,8 @@ export interface UpdateProjectInput {
    * 项目的合同编号文本、批次号会同步为新合同的值；不支持通过本接口把项目移出合同。
    */
   contractId?: string;
+  /** 区域；省略时保持原值 */
+  area?: ProjectArea;
   region: string;
   name: string;
   contractPrice: number;
@@ -351,6 +360,8 @@ export interface BatchInput {
  * 项目只有一张表：新建的项目不归属合同（contractId 为空），因此出现在未结算项目表里；上海院已支付固定为否。
  */
 export interface CreateProjectInput {
+  /** 区域；省略时为默认值（甘肃电信） */
+  area?: ProjectArea;
   region: string;
   name: string;
   contractPrice: number;
@@ -381,7 +392,7 @@ export interface Contract {
   qxProfit: number;
   /** 其下项目数 */
   projectCount: number;
-  /** 其下项目的区域（去重、非空、按名称排序） */
+  /** 其下项目的地市（去重、非空、按名称排序） */
   regions: string[];
   /** 备注，可为空字符串 */
   note: string;
@@ -433,6 +444,7 @@ export const PROJECT_IMPORT_HEADERS = [
   '合同编号',
   '批次',
   '区域',
+  '地市',
   '项目名称',
   '合同价',
   '企信实收',
@@ -454,6 +466,8 @@ export const PROJECT_IMPORT_REQUIRED_HEADERS = ['项目名称', '合同价'] as 
 /**
  * 旧版 Excel 的列名：导入时仍然认旧表头，避免用户手里的旧文件无法导入（该列被当成缺列会静默忽略）。
  * - 「企信支付下家」旧称「企信支付下家分包费」。
+ * 注意：「地市」旧称「区域」，但「区域」现已是新字段（甘肃电信 / 安徽铁通），不能再作为「地市」的旧表头，
+ * 否则旧 Excel 里写着「陇南」之类的「区域」列会被误读；旧文件请把该列表头改为「地市」。
  */
 export const PROJECT_IMPORT_LEGACY_HEADERS: Record<string, string> = {
   企信支付下家: '企信支付下家分包费'

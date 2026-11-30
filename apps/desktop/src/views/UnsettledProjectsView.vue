@@ -3,12 +3,12 @@
  * 项目管理 → 未结算项目：总表。
  * 项目只有一张表（project），是否结算由「合同」字段是否有值区分：本表只展示没有合同的项目
  * （归入合同后即成为已结算项目，之后出现在「正在结算中」里；批次存档后出现在「存档」里）。
- * 字段：序号、区域、项目名称、合同价、企信实收、企信支付下家、陈沛、企信利润、操作（编辑/删除）。
+ * 字段：区域（甘肃电信 / 安徽铁通，表头下拉筛选）、地市（表头下拉筛选）、项目名称、合同价、企信实收、企信支付下家、陈沛、企信利润、操作（编辑/删除）。
  * 金额表单用「元」字符串编辑，提交时用 toCents 转整数分，不做浮点运算。
  */
-import type { Project } from '@fm/shared';
+import { DEFAULT_PROJECT_AREA, PROJECT_AREAS, type Project, type ProjectArea } from '@fm/shared';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { api } from '@/api';
 import { DEFAULT_PAGE_SIZE, MIN_PAGE_SIZE, PAGE_SIZES } from '@/utils/pagination';
 import { errorMessage, formatMoney, fromCents, toCents } from '@/utils/format';
@@ -30,16 +30,53 @@ async function load() {
   }
 }
 
+// ---------- 地市、区域下拉筛选（表头漏斗，多选；地市空值显示为「（空）」） ----------
+const EMPTY = '__empty__';
+const selectedRegions = ref<string[]>([]);
+const regionFilters = computed(() => {
+  const set = new Set(rows.value.map((p) => p.region || EMPTY));
+  const opts = [...set]
+    .filter((v) => v !== EMPTY)
+    .sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
+    .map((v) => ({ text: v, value: v }));
+  if (set.has(EMPTY)) opts.push({ text: '（空）', value: EMPTY });
+  return opts;
+});
+// 区域下拉筛选：只有固定的两个值，选项不依赖当前数据
+const selectedAreas = ref<string[]>([]);
+const areaFilters = PROJECT_AREAS.map((a) => ({ text: a, value: a }));
+/** 筛选后的数据：各列条件之间取「且」，同一列多选取「或」；未选 = 不筛选 */
+const filtered = computed(() =>
+  rows.value.filter(
+    (p) =>
+      (selectedAreas.value.length === 0 || selectedAreas.value.includes(p.area)) &&
+      (selectedRegions.value.length === 0 || selectedRegions.value.includes(p.region || EMPTY))
+  )
+);
+function onFilterChange(filters: Record<string, unknown[]>) {
+  if ('area' in filters) selectedAreas.value = filters.area as string[];
+  if ('region' in filters) selectedRegions.value = filters.region as string[];
+  currentPage.value = 1; // 筛选条件变了，回到第一页
+}
+
 // ---------- 前端分页 ----------
 const pageSize = ref(DEFAULT_PAGE_SIZE);
 const currentPage = ref(1);
-const pageRows = computed(() => rows.value.slice((currentPage.value - 1) * pageSize.value, currentPage.value * pageSize.value));
-const rowIndex = (i: number) => (currentPage.value - 1) * pageSize.value + i + 1;
+const pageRows = computed(() => filtered.value.slice((currentPage.value - 1) * pageSize.value, currentPage.value * pageSize.value));
 
-/** 统计：对全部未结算项目的整数分直接求和，不做浮点运算；不受分页影响 */
+// 数据重新加载后结果变少时，当前页可能越界：夹回最后一页
+watch(
+  () => filtered.value.length,
+  (len) => {
+    const last = Math.max(1, Math.ceil(len / pageSize.value));
+    if (currentPage.value > last) currentPage.value = last;
+  }
+);
+
+/** 统计：对当前筛选结果的整数分直接求和，不做浮点运算；不受分页影响 */
 const totals = computed(() => {
   const t = { contractPrice: 0, qxReceived: 0, qxSubcontractFee: 0, chenPei: 0, qxProfit: 0 };
-  for (const p of rows.value) {
+  for (const p of filtered.value) {
     t.contractPrice += p.contractPrice;
     t.qxReceived += p.qxReceived;
     t.qxSubcontractFee += p.qxSubcontractFee;
@@ -58,6 +95,7 @@ const summaryItems = computed(() => [
 
 // ---------- 新增 / 编辑 ----------
 interface FormState {
+  area: ProjectArea;
   region: string;
   name: string;
   contractPrice: string;
@@ -67,6 +105,7 @@ interface FormState {
   qxProfit: string;
 }
 const emptyForm = (): FormState => ({
+  area: DEFAULT_PROJECT_AREA,
   region: '',
   name: '',
   contractPrice: '0.00',
@@ -98,9 +137,9 @@ const rules: FormRules<FormState> = {
   qxProfit: [moneyRule('企信利润')]
 };
 
-// ---------- 区域下拉：从已有区域中选择 ----------
+// ---------- 地市下拉：从已有地市中选择 ----------
 const regionOptions = ref<string[]>([]);
-/** 编辑时当前区域即使不在已有列表里（如已被归档的来源）也要能显示 */
+/** 编辑时当前地市即使不在已有列表里（如已被归档的来源）也要能显示 */
 const regionChoices = computed(() =>
   form.region && !regionOptions.value.includes(form.region) ? [...regionOptions.value, form.region] : regionOptions.value
 );
@@ -124,6 +163,7 @@ function openEdit(p: Project) {
   dlg.editing = p;
   loadRegions();
   Object.assign(form, {
+    area: p.area,
     region: p.region,
     name: p.name,
     contractPrice: fromCents(p.contractPrice),
@@ -143,6 +183,7 @@ async function submit() {
     return;
   }
   const body = {
+    area: form.area,
     region: form.region.trim(),
     name: form.name.trim(),
     contractPrice: toCents(form.contractPrice.trim()),
@@ -279,7 +320,7 @@ onMounted(load);
     </div>
 
     <div class="summary-bar">
-      <span class="summary-count">共 {{ rows.length }} 个项目</span>
+      <span class="summary-count">共 {{ filtered.length }} 个项目</span>
       <span v-for="s in summaryItems" :key="s.label" class="summary-item">
         <span class="summary-label">{{ s.label }}</span>
         <b :class="`summary-${s.color}`">{{ formatMoney(s.value) }}</b>
@@ -295,10 +336,28 @@ onMounted(load);
       class="project-table"
       empty-text="暂无项目，点击「新建项目」添加"
       @selection-change="checked = $event"
+      @filter-change="onFilterChange"
     >
       <el-table-column type="selection" width="50" :reserve-selection="true" />
-      <el-table-column type="index" :index="rowIndex" label="序号" width="70" />
-      <el-table-column prop="region" label="区域" min-width="110" show-overflow-tooltip />
+      <el-table-column
+        prop="area"
+        column-key="area"
+        label="区域"
+        width="120"
+        :filters="areaFilters"
+        :filter-method="() => true"
+        filter-multiple
+      />
+      <el-table-column
+        prop="region"
+        column-key="region"
+        label="地市"
+        min-width="110"
+        show-overflow-tooltip
+        :filters="regionFilters"
+        :filter-method="() => true"
+        filter-multiple
+      />
       <el-table-column prop="name" label="项目名称" min-width="200" class-name="name-cell" />
       <el-table-column label="合同价" width="130" align="right">
         <template #default="{ row }">{{ formatMoney(row.contractPrice) }}</template>
@@ -324,11 +383,11 @@ onMounted(load);
     </el-table>
 
     <el-pagination
-      v-if="rows.length > MIN_PAGE_SIZE"
+      v-if="filtered.length > MIN_PAGE_SIZE"
       v-model:current-page="currentPage"
       v-model:page-size="pageSize"
       :page-sizes="PAGE_SIZES"
-      :total="rows.length"
+      :total="filtered.length"
       layout="total, prev, pager, next, sizes"
       background
       @size-change="currentPage = 1"
@@ -345,8 +404,13 @@ onMounted(load);
       :close-on-click-modal="false"
     >
       <el-form ref="formRef" :model="form" :rules="rules" label-width="190px" class="nowrap-label" @submit.prevent>
-        <el-form-item label="区域" prop="region">
-          <el-select v-model="form.region" class="money-input" filterable clearable placeholder="请从已有区域中选择">
+        <el-form-item label="区域" prop="area">
+          <el-select v-model="form.area" class="money-input">
+            <el-option v-for="a in PROJECT_AREAS" :key="a" :value="a" :label="a" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="地市" prop="region">
+          <el-select v-model="form.region" class="money-input" filterable clearable placeholder="请从已有地市中选择">
             <el-option v-for="r in regionChoices" :key="r" :value="r" :label="r" />
           </el-select>
         </el-form-item>
@@ -485,7 +549,7 @@ onMounted(load);
   flex-wrap: nowrap;
   white-space: nowrap;
 }
-/* 区域、金额输入框固定宽度；项目名称右侧留白，不贴着弹窗右边 */
+/* 地市、金额输入框固定宽度；项目名称右侧留白，不贴着弹窗右边 */
 .money-input {
   width: 240px;
 }

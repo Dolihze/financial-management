@@ -233,5 +233,13 @@ export const migrations: Migration[] = [
       UPDATE tx SET sub_type = 'lend' WHERE type = 'borrow';
       UPDATE tx SET sub_type = 'loan' WHERE type = 'loan';
     `
+  },
+  {
+    version: 4,
+    name: 'project_area',
+    sql: `
+      -- 项目「区域」：仅支持 甘肃电信 / 安徽铁通。已有项目全部是甘肃电信（列默认值即回填值）
+      ALTER TABLE project ADD COLUMN area TEXT NOT NULL DEFAULT '甘肃电信' CHECK (area IN ('甘肃电信','安徽铁通'));
+    `
   }
 ];

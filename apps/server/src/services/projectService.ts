@@ -1,11 +1,14 @@
 ﻿import ExcelJS from 'exceljs';
 import {
+  DEFAULT_PROJECT_AREA,
+  PROJECT_AREAS,
   PROJECT_IMPORT_HEADERS,
   PROJECT_IMPORT_LEGACY_HEADERS,
   PROJECT_IMPORT_REQUIRED_HEADERS,
   toCents,
   type ImportRowError,
   type Project,
+  type ProjectArea,
   type ProjectImportPreview,
   type ProjectImportResult,
   type CreateProjectInput,
@@ -50,6 +53,7 @@ interface ProjectRow {
   contract_id: string | null;
   contract_no: string;
   batch_no: number | null;
+  area: ProjectArea;
   region: string;
   name: string;
   contract_price: number;
@@ -70,6 +74,7 @@ const toProject = (r: ProjectRow, postedKinds: ProjectPostingKind[] = []): Proje
   contractId: r.contract_id,
   contractNo: r.contract_no,
   batchNo: r.batch_no,
+  area: r.area,
   region: r.region,
   name: r.name,
   contractPrice: r.contract_price,
@@ -102,6 +107,8 @@ export interface ParsedProjectRow {
    * 只用于「新建合同」时决定合同归属的批次；已存在合同的批次不会被改动。
    */
   batchNo: number | null | undefined;
+  /** Excel「区域」列：null = 没有这一列；单元格为空（有这一列）按默认「甘肃电信」处理，已在解析时转换 */
+  area: ProjectArea | null;
   region: string | null;
   qxReceived: number | null;
   qxSubcontractFee: number | null;
@@ -233,21 +240,23 @@ export class ProjectService {
     this.db.transaction(() => {
       this.db
         .prepare(
-          `INSERT INTO project (id,contract_id,contract_no,batch_no,region,name,contract_price,qx_received,qx_subcontract_fee,chen_pei,qx_profit,
+          `INSERT INTO project (id,contract_id,contract_no,batch_no,area,region,name,contract_price,qx_received,qx_subcontract_fee,chen_pei,qx_profit,
                                 sh_paid,paid_subcontractor,paid_chen_pei,note,archived,created_at,updated_at,device_id)
-           VALUES (?,NULL,'',NULL,?,?,?,?,?,?,?,0,0,0,?,0,?,?,?)`
+           VALUES (?,NULL,'',NULL,?,?,?,?,?,?,?,?,0,0,0,?,0,?,?,?)`
         )
         .run(
-          id, input.region.trim(), name,
+          id, input.area ?? DEFAULT_PROJECT_AREA, input.region.trim(), name,
           input.contractPrice, input.qxReceived, input.qxSubcontractFee, input.chenPei, input.qxProfit,
           (input.note ?? '').trim(), now, now, this.deviceId
         );
-      writeAudit(this.db, this.deviceId, 'project', id, 'create', { name, region: input.region.trim(), contractPrice: input.contractPrice });
+      writeAudit(this.db, this.deviceId, 'project', id, 'create', {
+        name, area: input.area ?? DEFAULT_PROJECT_AREA, region: input.region.trim(), contractPrice: input.contractPrice
+      });
     })();
     return this.get(id);
   }
 
-  /** 已有的区域（未归档项目里出现过的非空区域，去重，按名称排序），供下拉选择 */
+  /** 已有的地市（未归档项目里出现过的非空地市，去重，按名称排序），供下拉选择 */
   regions(): string[] {
     const rows = this.db
       .prepare("SELECT DISTINCT region FROM project WHERE archived = 0 AND region <> '' ORDER BY region")
@@ -395,11 +404,11 @@ export class ProjectService {
     this.db.transaction(() => {
       this.db
         .prepare(
-          `UPDATE project SET region=?, name=?, contract_price=?, qx_received=?, qx_subcontract_fee=?,
+          `UPDATE project SET area=?, region=?, name=?, contract_price=?, qx_received=?, qx_subcontract_fee=?,
                   chen_pei=?, qx_profit=?, sh_paid=?, paid_subcontractor=?, paid_chen_pei=?, note=?, updated_at=? WHERE id=?`
         )
         .run(
-          input.region.trim(), name,
+          input.area ?? current.area, input.region.trim(), name,
           input.contractPrice, input.qxReceived, input.qxSubcontractFee, input.chenPei, input.qxProfit,
           (input.shPaid ?? current.shPaid) ? 1 : 0,
           input.paidSubcontractor ? 1 : 0, input.paidChenPei ? 1 : 0,
@@ -501,10 +510,10 @@ export class ProjectService {
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('项目导入');
     ws.addRow([...PROJECT_IMPORT_HEADERS]);
-    ws.addRow(['', '', '', '合计', 1500000, 1000000, 600000, 100000, 300000, '', '', '', '']);
-    ws.addRow(['HT-2026-001', '第1批', '华东', '示例项目A', 1000000, 800000, 400000, 50000, 200000, '是', '是', '否', '']);
+    ws.addRow(['', '', '', '', '合计', 1500000, 1000000, 600000, 100000, 300000, '', '', '', '']);
+    ws.addRow(['HT-2026-001', '第1批', '甘肃电信', '天水', '示例项目A', 1000000, 800000, 400000, 50000, 200000, '是', '是', '否', '']);
     // 未结算项目：合同编号留空（有合同编号 = 已归入合同 = 已结算项目）；上海院已支付只是标记，导入不入账
-    ws.addRow(['', '', '华南', '示例项目B', 500000, 200000, 200000, 50000, 100000, '否', '否', '否', '示例备注']);
+    ws.addRow(['', '', '安徽铁通', '合肥', '示例项目B', 500000, 200000, 200000, 50000, 100000, '否', '否', '否', '示例备注']);
     ws.getRow(1).font = { bold: true };
     ws.columns.forEach((c) => (c.width = 18));
     return Buffer.from(await wb.xlsx.writeBuffer());
@@ -568,6 +577,14 @@ export class ProjectService {
         };
         const money = (h: Header): number | null => (has(h) ? parseMoney(cell(excelRow, h), h) : null);
         const yesNo = (h: Header): boolean | null => (has(h) ? parseYesNo(cell(excelRow, h)) : null);
+        // 区域：没有这一列 -> null（不涉及）；单元格为空 -> 默认「甘肃电信」；其他值必须是支持的区域
+        const parseArea = (): ProjectArea | null => {
+          if (!has('区域')) return null;
+          const v = cellText(cell(excelRow, '区域'));
+          if (!v) return DEFAULT_PROJECT_AREA;
+          if (!(PROJECT_AREAS as readonly string[]).includes(v)) throw new Error(`区域「${v}」不支持，只能是：${PROJECT_AREAS.join('、')}`);
+          return v as ProjectArea;
+        };
 
         rows.push({
           row: rowNumber,
@@ -575,7 +592,8 @@ export class ProjectService {
           contractPrice: parseMoney(cell(excelRow, '合同价'), '合同价'),
           contractNo: text('合同编号', 50, '合同编号'),
           batchNo: has('批次') ? parseBatchNo(cell(excelRow, '批次')) : undefined,
-          region: text('区域', 50, '区域'),
+          area: parseArea(),
+          region: text('地市', 50, '地市'),
           qxReceived: money('企信实收'),
           qxSubcontractFee: money('企信支付下家'),
           chenPei: money('陈沛'),
@@ -707,12 +725,12 @@ export class ProjectService {
     this.db.transaction(() => {
       const existing = this.existingByName(rows.map((r) => r.name));
       const insert = this.db.prepare(
-        `INSERT INTO project (id,contract_id,contract_no,batch_no,region,name,contract_price,qx_received,qx_subcontract_fee,chen_pei,qx_profit,
+        `INSERT INTO project (id,contract_id,contract_no,batch_no,area,region,name,contract_price,qx_received,qx_subcontract_fee,chen_pei,qx_profit,
                               sh_paid,paid_subcontractor,paid_chen_pei,note,archived,created_at,updated_at,device_id)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)`
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)`
       );
       const update = this.db.prepare(
-        `UPDATE project SET contract_id=?, contract_no=?, batch_no=?, region=?, contract_price=?, qx_received=?, qx_subcontract_fee=?, chen_pei=?,
+        `UPDATE project SET contract_id=?, contract_no=?, batch_no=?, area=?, region=?, contract_price=?, qx_received=?, qx_subcontract_fee=?, chen_pei=?,
                 qx_profit=?, sh_paid=?, paid_subcontractor=?, paid_chen_pei=?, note=?, updated_at=? WHERE id=?`
       );
       const currentRow = this.db.prepare('SELECT * FROM project WHERE id = ?');
@@ -789,7 +807,7 @@ export class ProjectService {
           // 批次号随合同走：没有「合同编号」列 -> 合同归属不动，批次号也保持；否则取（可能新建的）合同所属批次
           const batchNo = r.contractNo === null ? cur.batch_no : projectBatchNo(contract);
           update.run(
-            contractId, contractNo, batchNo, pick(r.region, cur.region), ...money, ...flags,
+            contractId, contractNo, batchNo, pick(r.area, cur.area), pick(r.region, cur.region), ...money, ...flags,
             pick(r.note, cur.note), now, hit.id
           );
           writeAudit(this.db, this.deviceId, 'project', hit.id, 'import_update', {
@@ -806,7 +824,7 @@ export class ProjectService {
           const money = [r.contractPrice, r.qxReceived ?? 0, r.qxSubcontractFee ?? 0, r.chenPei ?? 0, r.qxProfit ?? 0] as const;
           const flags = [b(r.shPaid, 0), b(r.paidSubcontractor, 0), b(r.paidChenPei, 0)] as const;
           insert.run(
-            id, contractId, contractNo, projectBatchNo(contract), r.region ?? '', r.name, ...money, ...flags,
+            id, contractId, contractNo, projectBatchNo(contract), r.area ?? DEFAULT_PROJECT_AREA, r.region ?? '', r.name, ...money, ...flags,
             r.note ?? '', now, now, this.deviceId
           );
           writeAudit(this.db, this.deviceId, 'project', id, 'import_create', { fileName, name: r.name, contractNo });

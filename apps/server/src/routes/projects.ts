@@ -1,15 +1,21 @@
 ﻿import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { PROJECT_AREAS } from '@fm/shared';
 import type { Services } from '../app';
 import { AppError } from '../utils';
 
 /** 金额一律整数分（前端用 toCents 转换后再提交） */
 const cents = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 
+/** 区域：仅甘肃电信 / 安徽铁通 */
+const area = z.enum(PROJECT_AREAS, { message: `区域只能是：${PROJECT_AREAS.join('、')}` });
+
 const updateSchema = z.object({
   // 批次号随所属合同派生，不能通过项目接口修改：即使请求里带了 batchNo 也会被忽略（zod 默认剔除未声明字段）
   /** 改归属合同：省略保持不变；批次号随新合同自动同步 */
   contractId: z.string().min(1).optional(),
+  /** 区域：可省略，省略时保持原值 */
+  area: area.optional(),
   region: z.string().trim().max(50),
   name: z.string().trim().min(1).max(100),
   contractPrice: cents,
@@ -38,6 +44,8 @@ const updateSchema = z.object({
 
 /** 新建项目：不归属合同（出现在未结算项目表）、上海院已支付固定为否，所以不接收这些字段 */
 const createSchema = z.object({
+  /** 区域：可省略，省略时为甘肃电信 */
+  area: area.optional(),
   region: z.string().trim().max(50),
   name: z.string().trim().min(1, '项目名称不能为空').max(100),
   contractPrice: cents,
@@ -80,7 +88,7 @@ export function registerProjectRoutes(app: FastifyInstance, { projects }: Servic
   app.post('/api/projects', async (req, reply) => reply.status(201).send(projects.create(createSchema.parse(req.body))));
 
   // 注意：固定路径必须先于 /api/projects/:id 注册
-  /** 已有的区域列表（去重），供区域下拉选择 */
+  /** 已有的地市列表（去重），供地市下拉选择 */
   app.get('/api/projects/regions', async () => projects.regions());
 
   /** 批量重算金额：已入账字段会同步调整对应流水金额并在流水备注留下记录；整批同一事务 */

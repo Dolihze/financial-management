@@ -1,12 +1,9 @@
 <script setup lang="ts">
 import {
   batchTitleOf,
-  DEFAULT_PROJECT_AREA,
-  PROJECT_AREAS,
   type Account,
   type Contract,
   type Project,
-  type ProjectArea,
   type ProjectPostingKind
 } from '@fm/shared';
 import { ElDatePicker, ElMessage, ElMessageBox, ElOption, ElSelect, type FormInstance, type FormRules } from 'element-plus';
@@ -66,7 +63,6 @@ const postingDate = ref<string>(today());
 /** 表单里金额用「元」的字符串编辑，提交时用 toCents 转整数分，不做浮点运算 */
 interface FormState {
   contractId: string;
-  area: ProjectArea;
   region: string;
   name: string;
   contractPrice: string;
@@ -83,7 +79,7 @@ const form = reactive<FormState>(emptyForm());
 
 function emptyForm(): FormState {
   return {
-    contractId: '', area: DEFAULT_PROJECT_AREA, region: '', name: '',
+    contractId: '', region: '', name: '',
     contractPrice: '0.00', qxReceived: '0.00', qxSubcontractFee: '0.00', chenPei: '0.00', qxProfit: '0.00',
     shPaid: false, paidSubcontractor: false, paidChenPei: false, note: ''
   };
@@ -91,7 +87,7 @@ function emptyForm(): FormState {
 
 function fillForm(p: Project) {
   Object.assign(form, {
-    contractId: p.contractId ?? '', area: p.area, region: p.region, name: p.name,
+    contractId: p.contractId ?? '', region: p.region, name: p.name,
     contractPrice: fromCents(p.contractPrice), qxReceived: fromCents(p.qxReceived),
     qxSubcontractFee: fromCents(p.qxSubcontractFee), chenPei: fromCents(p.chenPei), qxProfit: fromCents(p.qxProfit),
     shPaid: p.shPaid,
@@ -148,7 +144,7 @@ const dirty = computed(() => {
     try { return toCents(s || '0'); } catch { return NaN; }
   };
   return (
-    form.contractId !== (p.contractId ?? '') || form.area !== p.area || form.region !== p.region || form.name !== p.name ||
+    form.contractId !== (p.contractId ?? '') || form.region !== p.region || form.name !== p.name ||
     cents(form.contractPrice) !== p.contractPrice || cents(form.qxReceived) !== p.qxReceived ||
     cents(form.qxSubcontractFee) !== p.qxSubcontractFee || cents(form.chenPei) !== p.chenPei || cents(form.qxProfit) !== p.qxProfit ||
     form.shPaid !== p.shPaid ||
@@ -346,7 +342,7 @@ async function save() {
     project.value = await api.projects.update(id.value, {
       // 未归入合同的项目不能在这里选合同（下拉禁用），所以不带 contractId
       ...(form.contractId ? { contractId: form.contractId } : {}),
-      area: form.area,
+      // 不传 area：区域不在这里改，保持项目原区域（项目属于哪个区域由它所在的菜单决定）
       region: form.region.trim(),
       name: form.name.trim(),
       contractPrice: toCents(form.contractPrice),
@@ -448,12 +444,6 @@ function calculate() {
         </el-form-item>
         <el-form-item :label="project.area === '安徽铁通' ? '批次（年份）' : '批次号'">
           <el-input class="short-input" :model-value="batchText" disabled />
-        </el-form-item>
-        <!-- 已归入合同的项目区域由所在批次决定，不能改（要改请先移出合同）；未归入合同的项目可以改 -->
-        <el-form-item label="区域" prop="area">
-          <el-select v-model="form.area" class="short-input" :disabled="!!project.contractId">
-            <el-option v-for="a in PROJECT_AREAS" :key="a" :value="a" :label="a" />
-          </el-select>
         </el-form-item>
         <el-form-item label="地市" prop="region">
           <el-select

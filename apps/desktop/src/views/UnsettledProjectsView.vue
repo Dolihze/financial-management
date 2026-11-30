@@ -3,11 +3,11 @@
  * 项目管理 → 未结算项目：总表。
  * 项目只有一张表（project），是否结算由「合同」字段是否有值区分：本表只展示没有合同的项目
  * （归入合同后即成为已结算项目，之后出现在「正在结算中」里；批次存档后出现在「存档」里）。
- * 区域（甘肃电信 / 安徽铁通）由侧边栏菜单区分，表里不再显示区域列；新建 / 编辑弹窗里仍可选区域。
+ * 区域（甘肃电信 / 安徽铁通）由侧边栏菜单区分，表里不显示区域列，新建 / 编辑弹窗里也不选区域（一律取当前菜单的区域）。
  * 字段：地市（表头下拉筛选）、项目名称、合同价、企信实收、企信支付下家、陈沛、企信利润、操作（编辑/删除）。
  * 金额表单用「元」字符串编辑，提交时用 toCents 转整数分，不做浮点运算。
  */
-import { PROJECT_AREAS, type Project, type ProjectArea } from '@fm/shared';
+import type { Project } from '@fm/shared';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { api } from '@/api';
@@ -91,7 +91,6 @@ const summaryItems = computed(() => [
 
 // ---------- 新增 / 编辑 ----------
 interface FormState {
-  area: ProjectArea;
   region: string;
   name: string;
   contractPrice: string;
@@ -101,7 +100,6 @@ interface FormState {
   qxProfit: string;
 }
 const emptyForm = (): FormState => ({
-  area: area.value, // 新建项目默认归属当前区域，仍可在表单里改
   region: '',
   name: '',
   contractPrice: '0.00',
@@ -159,7 +157,6 @@ function openEdit(p: Project) {
   dlg.editing = p;
   loadRegions();
   Object.assign(form, {
-    area: p.area,
     region: p.region,
     name: p.name,
     contractPrice: fromCents(p.contractPrice),
@@ -179,7 +176,8 @@ async function submit() {
     return;
   }
   const body = {
-    area: form.area,
+    // 区域不在表单里选：本页就是某个区域的菜单，新建 / 编辑的项目一律属于当前区域（甘肃电信 / 安徽铁通）
+    area: area.value,
     region: form.region.trim(),
     name: form.name.trim(),
     contractPrice: toCents(form.contractPrice.trim()),
@@ -391,11 +389,6 @@ onMounted(load);
       :close-on-click-modal="false"
     >
       <el-form ref="formRef" :model="form" :rules="rules" label-width="190px" class="nowrap-label" @submit.prevent>
-        <el-form-item label="区域" prop="area">
-          <el-select v-model="form.area" class="money-input">
-            <el-option v-for="a in PROJECT_AREAS" :key="a" :value="a" :label="a" />
-          </el-select>
-        </el-form-item>
         <el-form-item label="地市" prop="region">
           <el-select v-model="form.region" class="money-input" filterable clearable placeholder="请从已有地市中选择">
             <el-option v-for="r in regionChoices" :key="r" :value="r" :label="r" />

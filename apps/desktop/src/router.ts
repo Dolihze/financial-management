@@ -38,19 +38,19 @@ export const router = createRouter({
       path: `/projects/:areaKey(${AREA_KEY_PATTERN})/batches`,
       name: 'batches',
       component: () => import('@/views/BatchesView.vue'),
-      meta: { title: '正在结算中 / 批次管理', menuKind: 'settled' }
+      meta: { title: '批次管理', menuKind: 'settled' }
     },
     {
       path: `/projects/:areaKey(${AREA_KEY_PATTERN})/batches/:batchId`,
       name: 'contracts',
       component: () => import('@/views/ContractsView.vue'),
-      meta: { title: '正在结算中 / 合同管理', menuKind: 'settled' }
+      meta: { title: '合同管理', menuKind: 'settled' }
     },
     {
       path: `/projects/:areaKey(${AREA_KEY_PATTERN})/batches/:batchId/contracts/:contractId`,
       name: 'projects',
       component: () => import('@/views/ProjectsView.vue'),
-      meta: { title: '正在结算中 / 项目进度', menuKind: 'settled' }
+      meta: { title: '项目进度', menuKind: 'settled' }
     },
     {
       path: `/projects/:areaKey(${AREA_KEY_PATTERN})/unsettled`,
@@ -62,19 +62,19 @@ export const router = createRouter({
       path: `/projects/:areaKey(${AREA_KEY_PATTERN})/archive`,
       name: 'archive-batches',
       component: () => import('@/views/BatchesView.vue'),
-      meta: { title: '存档 / 批次管理', menuKind: 'archive', sealed: true }
+      meta: { title: '批次管理', menuKind: 'archive', sealed: true }
     },
     {
       path: `/projects/:areaKey(${AREA_KEY_PATTERN})/archive/:batchId`,
       name: 'archive-contracts',
       component: () => import('@/views/ContractsView.vue'),
-      meta: { title: '存档 / 合同管理', menuKind: 'archive', sealed: true }
+      meta: { title: '合同管理', menuKind: 'archive', sealed: true }
     },
     {
       path: `/projects/:areaKey(${AREA_KEY_PATTERN})/archive/:batchId/contracts/:contractId`,
       name: 'archive-projects',
       component: () => import('@/views/ProjectsView.vue'),
-      meta: { title: '存档 / 项目进度', menuKind: 'archive', sealed: true }
+      meta: { title: '项目进度', menuKind: 'archive', sealed: true }
     },
     { path: '/transactions', name: 'transactions', component: () => import('@/views/TransactionsView.vue'), meta: { title: '记账流水' } },
     { path: '/accounts', name: 'accounts', component: () => import('@/views/AccountsView.vue'), meta: { title: '账户管理' } },

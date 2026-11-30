@@ -37,6 +37,26 @@ const currentPage = ref(1);
 const pageRows = computed(() => rows.value.slice((currentPage.value - 1) * pageSize.value, currentPage.value * pageSize.value));
 const rowIndex = (i: number) => (currentPage.value - 1) * pageSize.value + i + 1;
 
+/** 统计：对全部未结算项目的整数分直接求和，不做浮点运算；不受分页影响 */
+const totals = computed(() => {
+  const t = { contractPrice: 0, qxReceived: 0, qxSubcontractFee: 0, chenPei: 0, qxProfit: 0 };
+  for (const p of rows.value) {
+    t.contractPrice += p.contractPrice;
+    t.qxReceived += p.qxReceived;
+    t.qxSubcontractFee += p.qxSubcontractFee;
+    t.chenPei += p.chenPei;
+    t.qxProfit += p.qxProfit;
+  }
+  return t;
+});
+const summaryItems = computed(() => [
+  { label: '合同价', value: totals.value.contractPrice, color: 'green' },
+  { label: '企信实收', value: totals.value.qxReceived, color: 'green' },
+  { label: '企信支付下家', value: totals.value.qxSubcontractFee, color: 'red' },
+  { label: '陈沛', value: totals.value.chenPei, color: 'red' },
+  { label: '企信利润', value: totals.value.qxProfit, color: 'green' }
+]);
+
 // ---------- 新增 / 编辑 ----------
 interface FormState {
   region: string;
@@ -235,6 +255,14 @@ onMounted(load);
       <el-button type="primary" icon="Plus" @click="openCreate">新建项目</el-button>
     </div>
 
+    <div class="summary-bar">
+      <span class="summary-count">共 {{ rows.length }} 个项目</span>
+      <span v-for="s in summaryItems" :key="s.label" class="summary-item">
+        <span class="summary-label">{{ s.label }}</span>
+        <b :class="`summary-${s.color}`">{{ formatMoney(s.value) }}</b>
+      </span>
+    </div>
+
     <el-table v-loading="loading" :data="pageRows" border class="project-table" empty-text="暂无项目，点击「新建项目」添加">
       <el-table-column type="index" :index="rowIndex" label="序号" width="70" />
       <el-table-column prop="region" label="区域" min-width="110" show-overflow-tooltip />
@@ -352,6 +380,31 @@ onMounted(load);
 </template>
 
 <style scoped>
+/* 统计栏：样式与「正在结算中」项目页一致 */
+.summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 28px;
+  margin-bottom: 12px;
+  padding: 10px 16px;
+  background: #fff;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 4px;
+}
+.summary-count {
+  color: var(--el-text-color-secondary);
+}
+.summary-label {
+  margin-right: 8px;
+  color: var(--el-text-color-secondary);
+}
+.summary-red {
+  color: #f56c6c;
+}
+.summary-green {
+  color: #67c23a;
+}
 /* 金额、编号不换行；项目名称列单独允许换行并完整显示 */
 .project-table :deep(td .cell) {
   white-space: nowrap;

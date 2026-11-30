@@ -19,7 +19,9 @@
         "minHeight": 700,
         "center": true,
         "maximized": true,
-        "maximizable": false
+        "resizable": true,
+        "maximizable": true,
+        "fullscreen": false
       }
     ],
     "security": {

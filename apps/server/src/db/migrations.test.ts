@@ -315,6 +315,57 @@ describe('已有数据库自动升级（以后改字段不需要删库重建）'
     db.close();
   });
 
+  it('v6 -> v7：已有库补写内置支出分类「人情往来」「家庭支出」并排在「其他支出」前；已有流水、自建同名分类不丢；空库不由迁移写入', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fm-upgrade-v7-'));
+    dirs.push(dir);
+    const path = join(dir, 'finance.db');
+
+    const old = new Database(path);
+    old.pragma('journal_mode = WAL');
+    old.pragma('foreign_keys = ON');
+    old.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)');
+    for (const m of migrations.filter((x) => x.version <= 6)) {
+      old.exec(m.sql);
+      old.prepare('INSERT INTO schema_migrations VALUES (?,?,?)').run(m.version, m.name, NOW);
+    }
+    // 旧版默认分类（10 个内置支出，其他支出排第 10）
+    const insC = (id: string, name: string, kind: string, builtin: number, sort: number) =>
+      old.prepare('INSERT INTO category (id,name,kind,created_at,builtin,sort_order) VALUES (?,?,?,?,?,?)').run(id, name, kind, NOW, builtin, sort);
+    ['工资薪酬', '社保', '差旅费', '房租水电', '经营费', '员工报销', '企信支付下家分包费', '企信支付陈沛', '车辆', '其他支出'].forEach((n, i) =>
+      insC(`e${i}`, n, 'expense', 1, i + 1)
+    );
+    insC('i1', '项目收入', 'income', 1, 1);
+    insC('i2', '其他收入', 'income', 1, 2);
+    insC('mine', '家庭支出', 'expense', 0, 0); // 用户之前自建了同名分类，并且已有流水在用
+    old.prepare(`INSERT INTO account (id,name,type,created_at,updated_at,device_id) VALUES ('a1','账户','bank',?,?,'d')`).run(NOW, NOW);
+    old.prepare(`INSERT INTO tx (id,occurred_on,type,summary,category_id,created_at,updated_at,device_id) VALUES ('t1','2026-01-01','expense','',?,?,?,'d')`).run('mine', NOW, NOW);
+    old.close();
+
+    const db = openDatabase(path);
+    const expense = db
+      .prepare("SELECT id, name, builtin FROM category WHERE kind='expense' AND archived=0 ORDER BY builtin DESC, sort_order ASC")
+      .all() as Array<{ id: string; name: string; builtin: number }>;
+    expect(expense.map((c) => c.name)).toEqual([
+      '工资薪酬', '社保', '差旅费', '房租水电', '经营费', '员工报销', '企信支付下家分包费', '企信支付陈沛', '车辆',
+      '人情往来', '家庭支出', '其他支出'
+    ]);
+    expect(expense.every((c) => c.builtin === 1)).toBe(true);
+    expect(expense.find((c) => c.name === '家庭支出')!.id).toBe('mine'); // 自建同名分类就地升级为内置，id 不变
+    expect(db.prepare("SELECT category_id FROM tx WHERE id = 't1'").get()).toEqual({ category_id: 'mine' }); // 流水不丢
+    expect(db.prepare("SELECT COUNT(*) AS n FROM category WHERE kind='income'").get()).toEqual({ n: 2 }); // 收入分类不受影响
+    db.close();
+
+    const again = openDatabase(path); // 幂等：不重复插入
+    expect(again.prepare("SELECT COUNT(*) AS n FROM category WHERE kind='expense'").get()).toEqual({ n: 12 });
+    again.close();
+
+    // 全新空库：迁移不写分类（交给 seedDefaults），避免首次启动时 seedDefaults 因 category 非空而跳过
+    const fresh = new Database(':memory:');
+    runMigrations(fresh);
+    expect(fresh.prepare('SELECT COUNT(*) AS n FROM category').get()).toEqual({ n: 0 });
+    fresh.close();
+  });
+
   it('新增迁移的约定：版本号从 1 开始连续递增，没有重复或跳号', () => {
     const versions = migrations.map((m) => m.version).sort((a, b) => a - b);
     expect(versions).toEqual(versions.map((_, i) => i + 1));

@@ -271,5 +271,26 @@ export const migrations: Migration[] = [
         SELECT lower(hex(randomblob(16))), area, region, 0, strftime('%Y-%m-%dT%H:%M:%fZ','now')
         FROM project WHERE region <> '' GROUP BY area, region;
     `
+  },
+  {
+    version: 7,
+    name: 'builtin_expense_categories_social_family',
+    sql: `
+      -- 新增两个内置（不可编辑/删除）支出分类「人情往来」「家庭支出」，排在兜底的「其他支出」之前。
+      -- 新库由 CategoryService.seedDefaults 直接写入；这里只处理已有库（category 表非空时 seedDefaults 不会再补）。
+      -- 用户之前已自建的同名分类：就地升级为内置（保留 id，已有流水不受影响），不能再插入新行（kind+name 唯一）。
+      -- 顺序：...车辆(9)、人情往来(10)、家庭支出(11)、其他支出(12)
+      UPDATE category SET builtin = 1, archived = 0, sort_order = 10 WHERE kind = 'expense' AND name = '人情往来';
+      UPDATE category SET builtin = 1, archived = 0, sort_order = 11 WHERE kind = 'expense' AND name = '家庭支出';
+      INSERT INTO category (id, name, kind, parent_id, created_at, builtin, archived, sort_order)
+        SELECT lower(hex(randomblob(16))), '人情往来', 'expense', NULL, strftime('%Y-%m-%dT%H:%M:%fZ','now'), 1, 0, 10
+        WHERE EXISTS (SELECT 1 FROM category WHERE kind = 'expense' AND builtin = 1)
+          AND NOT EXISTS (SELECT 1 FROM category WHERE kind = 'expense' AND name = '人情往来');
+      INSERT INTO category (id, name, kind, parent_id, created_at, builtin, archived, sort_order)
+        SELECT lower(hex(randomblob(16))), '家庭支出', 'expense', NULL, strftime('%Y-%m-%dT%H:%M:%fZ','now'), 1, 0, 11
+        WHERE EXISTS (SELECT 1 FROM category WHERE kind = 'expense' AND builtin = 1)
+          AND NOT EXISTS (SELECT 1 FROM category WHERE kind = 'expense' AND name = '家庭支出');
+      UPDATE category SET sort_order = 12 WHERE kind = 'expense' AND name = '其他支出' AND builtin = 1;
+    `
   }
 ];

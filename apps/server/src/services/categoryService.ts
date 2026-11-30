@@ -27,13 +27,16 @@ export const PROJECT_INCOME_CATEGORY_NAME = '项目收入';
 /**
  * 默认分类（均为内置，不可编辑/删除），其余由用户自行新增。
  * 数组顺序即展示顺序（写入 sort_order，从 1 起）；兜底分类「其他收入/其他支出」固定放在各自内置分类的最后。
- * 与迁移 v19 的 sort_order 保持一致。
+ * 已有的库在 seedDefaults 之后新增的内置分类，由迁移补写（v7：人情往来、家庭支出），两处顺序要保持一致。
  */
 const DEFAULT_CATEGORIES: Array<{ kind: 'income' | 'expense'; names: string[] }> = [
   { kind: 'income', names: [PROJECT_INCOME_CATEGORY_NAME, '其他收入'] },
   {
     kind: 'expense',
-    names: ['工资薪酬', '社保', '差旅费', '房租水电', '经营费', '员工报销', '企信支付下家分包费', '企信支付陈沛', '车辆', '其他支出']
+    names: [
+      '工资薪酬', '社保', '差旅费', '房租水电', '经营费', '员工报销', '企信支付下家分包费', '企信支付陈沛', '车辆',
+      '人情往来', '家庭支出', '其他支出'
+    ]
   }
 ];
 

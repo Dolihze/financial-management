@@ -100,7 +100,7 @@ async function remove(item: ManagedItem) {
 </script>
 
 <template>
-  <el-dialog :model-value="modelValue" :title="title" width="420px" append-to-body draggable destroy-on-close align-center @update:model-value="emit('update:modelValue', $event)">
+  <el-dialog :model-value="modelValue" :title="title" width="480px" append-to-body draggable destroy-on-close align-center @update:model-value="emit('update:modelValue', $event)">
     <div class="add-row">
       <el-input v-model="newName" :placeholder="`新${noun}名称`" maxlength="100" @keyup.enter="add" />
       <el-button type="primary" :disabled="!newName.trim()" @click="add">新增</el-button>
@@ -116,8 +116,10 @@ async function remove(item: ManagedItem) {
             @keyup.enter="save(row)"
             @keyup.esc="editingId = ''"
           />
-          <span v-else>{{ row.name }}</span>
-          <el-tag v-if="row.builtin" size="small" type="info" style="margin-left: 8px">默认</el-tag>
+          <div v-else class="name-cell">
+            <span class="name-text" :title="row.name">{{ row.name }}</span>
+            <el-tag v-if="row.builtin" size="small" type="info" class="builtin-tag">默认</el-tag>
+          </div>
         </template>
       </el-table-column>
       <el-table-column label="操作" width="130" align="center">
@@ -142,5 +144,21 @@ async function remove(item: ManagedItem) {
   display: flex;
   gap: 8px;
   margin-bottom: 12px;
+}
+/* 名称与「默认」标签保持同一行：名称过长时省略，标签始终完整显示，不被挤到下一行 */
+.name-cell {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.name-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.builtin-tag {
+  flex: none;
+  margin-left: 8px;
 }
 </style>

@@ -2766,17 +2766,18 @@ describe('支出分类管理', () => {
   const expenseCats = async () => (await cats()).filter((c) => c.kind === 'expense');
   const del = (id: string) => ctx.app.inject({ method: 'DELETE', url: `/api/categories/${id}` });
 
-  it('默认只有 10 个内置支出分类，且全部锁定（不可编辑/删除）；「其他支出」固定在内置分类的最后一个', async () => {
+  it('默认只有 12 个内置支出分类，且全部锁定（不可编辑/删除）；「其他支出」固定在内置分类的最后一个', async () => {
     const list = await expenseCats();
     expect(list.map((c) => c.name)).toEqual([
-      '工资薪酬', '社保', '差旅费', '房租水电', '经营费', '员工报销', '企信支付下家分包费', '企信支付陈沛', '车辆', '其他支出'
+      '工资薪酬', '社保', '差旅费', '房租水电', '经营费', '员工报销', '企信支付下家分包费', '企信支付陈沛', '车辆',
+      '人情往来', '家庭支出', '其他支出'
     ]);
     expect(list.every((c) => c.builtin)).toBe(true);
     // 新增自定义分类排在全部内置分类之后，「其他支出」仍是最后一个内置分类
     await post('/api/categories', { name: '培训费', kind: 'expense' });
     const after = (await expenseCats()).map((c) => c.name);
-    expect(after.indexOf('其他支出')).toBe(9);
-    expect(after[10]).toBe('培训费');
+    expect(after.indexOf('其他支出')).toBe(11);
+    expect(after[12]).toBe('培训费');
     for (const c of list) {
       expect((await patchJson(`/api/categories/${c.id}`, { name: '改名' })).statusCode).toBe(403);
       expect((await del(c.id)).statusCode).toBe(403);

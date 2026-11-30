@@ -314,7 +314,7 @@ onMounted(load);
     />
 
     <el-dialog v-model="edit.visible" title="编辑合同" width="520px" draggable destroy-on-close align-center :close-on-click-modal="false">
-      <el-form label-width="130px" @submit.prevent>
+      <el-form label-width="120px" @submit.prevent>
         <el-form-item label="所属批次" required>
           <el-select v-model="edit.batchId" style="width: 100%" placeholder="请选择批次">
             <el-option v-for="b in allBatches" :key="b.id" :label="batchLabel(b)" :value="b.id" />
@@ -335,7 +335,7 @@ onMounted(load);
     </el-dialog>
 
     <el-dialog v-model="dlg.visible" :title="`新增合同（归属${batchTitle}）`" width="860px" draggable destroy-on-close align-center :close-on-click-modal="false">
-      <el-form label-width="130px" @submit.prevent>
+      <el-form label-width="140px" @submit.prevent>
         <el-form-item label="合同编号" required>
           <el-input v-model="contractNo" maxlength="50" style="width: 320px" placeholder="如 HT-2026-001" />
         </el-form-item>

@@ -76,7 +76,7 @@ async function archive(id: string, name: string) {
     </el-table>
 
     <el-dialog v-model="dialog" title="新增账户" width="500px" draggable destroy-on-close align-center>
-      <el-form :model="form" label-width="110px">
+      <el-form :model="form" label-width="120px">
         <el-form-item label="账户类型">
           <el-select v-model="form.type" style="width: 100%">
             <el-option v-for="t in ACCOUNT_TYPES" :key="t" :value="t" :label="ACCOUNT_TYPE_LABELS[t]" />

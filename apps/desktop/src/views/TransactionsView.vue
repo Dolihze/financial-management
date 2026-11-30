@@ -527,7 +527,7 @@ onMounted(load);
     <el-pagination v-model:current-page="page.current" v-model:page-size="page.size" :page-sizes="PAGE_SIZES" :total="page.total" layout="total, prev, pager, next, sizes" style="margin-top: 16px; justify-content: flex-end" @size-change="page.current = 1" @change="load" />
 
     <el-dialog v-model="dialog" :title="editingId ? '编辑流水' : '记一笔'" width="560px" draggable destroy-on-close align-center>
-      <el-form :model="form" label-width="110px">
+      <el-form :model="form" label-width="120px">
         <el-form-item label="类型">
           <el-radio-group v-model="form.type" @change="onFormTypeChange">
             <el-radio-button v-for="t in TRANSACTION_TYPES" :key="t" :value="t">{{ TRANSACTION_TYPE_LABELS[t] }}</el-radio-button>

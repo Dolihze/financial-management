@@ -385,7 +385,7 @@ onMounted(load);
     />
 
     <el-dialog v-if="!sealed" v-model="dlg.visible" :title="dlg.editing ? '编辑批次' : '新增批次'" width="560px" draggable destroy-on-close align-center :close-on-click-modal="false">
-      <el-form label-width="110px" @submit.prevent>
+      <el-form label-width="120px" @submit.prevent>
         <!-- 甘肃电信用批次号（第 N 批）；安徽铁通用年份（如 2009 年），只存一个年份 -->
         <el-form-item :label="noLabel" required :error="form.batchNo && batchNoError ? batchNoError : ''">
           <el-input

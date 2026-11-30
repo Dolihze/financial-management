@@ -431,7 +431,7 @@ function calculate() {
     :before-close="beforeClose"
   >
     <div v-loading="loading" class="body">
-      <el-form v-if="project" ref="formRef" :model="form" :rules="rules" label-width="190px" class="project-form" @submit.prevent>
+      <el-form v-if="project" ref="formRef" :model="form" :rules="rules" label-width="160px" class="project-form" @submit.prevent>
         <el-form-item label="合同编号">
           <el-select
             v-model="form.contractId"

@@ -223,6 +223,33 @@ body {
 .el-form-item.is-error {
   margin-bottom: 40px;
 }
+/*
+ * 弹窗表单：表头（标签）统一左对齐，输入框从同一列起始对齐（参考「监控账号」弹窗）。
+ * 标签宽度由各 el-form 的 label-width 按最长标签留足；标签单行显示，不因拥挤换行。
+ * Element Plus 默认标签是右对齐，这里覆盖为左对齐（含内联 style 之外的 is-right 修饰类）。
+ */
+.el-dialog .el-form-item.el-form-item .el-form-item__label {
+  position: relative;
+  justify-content: flex-start;
+  text-align: left;
+  white-space: nowrap;
+  /* 左侧统一留出星号的位置：带 / 不带星号的标签，文字起点一致 */
+  padding-left: 18px;
+  padding-right: 4px;
+}
+/* 必填星号绝对定位到上面的留白里，不占文字的位置 */
+.el-dialog .el-form-item.is-required:not(.is-no-asterisk).asterisk-left > .el-form-item__label::before {
+  position: absolute;
+  left: 2px;
+  top: 0;
+  margin-right: 0;
+}
+/* 弹窗内容与左右边缘留出距离（标题、内容、按钮栏同步内缩，保持对齐） */
+.el-dialog {
+  --el-dialog-padding-primary: 20px;
+  padding-left: 28px;
+  padding-right: 28px;
+}
 .el-form-item__error {
   font-size: 16px;
   line-height: 20px;

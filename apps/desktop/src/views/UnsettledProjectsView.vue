@@ -390,7 +390,7 @@ onMounted(load);
       align-center
       :close-on-click-modal="false"
     >
-      <el-form ref="formRef" :model="form" :rules="rules" label-width="190px" class="nowrap-label" @submit.prevent>
+      <el-form ref="formRef" :model="form" :rules="rules" label-width="160px" class="nowrap-label" @submit.prevent>
         <el-form-item label="地市" prop="region">
           <el-select v-model="form.region" class="money-input" filterable clearable placeholder="请选择地市（可在 设置 → 区域管理 中维护）">
             <el-option v-for="r in regionChoices" :key="r" :value="r" :label="r" />

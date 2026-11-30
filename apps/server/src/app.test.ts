@@ -1,4 +1,4 @@
-import ExcelJS from 'exceljs';
+﻿import ExcelJS from 'exceljs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp, type BuiltApp } from './app';
 
@@ -2149,18 +2149,36 @@ describe('流水盈亏统计', () => {
     const removed = (await post('/api/transactions', { occurredOn: '2026-11-06', type: 'income', amount: 12_345, accountId: a.id })).json() as { id: string };
     expect((await delJson(`/api/transactions/${removed.id}`)).statusCode).toBe(200);
 
-    const get = async (qs = '') => (await ctx.app.inject({ url: `/api/transactions/summary${qs}` })).json() as { income: number; expense: number; profit: number; count: number };
+    const get = async (qs = '') =>
+      (await ctx.app.inject({ url: `/api/transactions/summary${qs}` })).json() as { income: number; expense: number; borrow: number; loan: number; profit: number; count: number };
 
-    expect(await get()).toEqual({ income: 150_050, expense: 230_025, profit: -79_975, count: 4 });
+    // 借款(type=borrow，默认子类型「借出」是出账)统计为 +700_000（别人欠企信）；贷款(type=loan，默认子类型「贷款」是入账)统计为 +900_000
+    expect(await get()).toEqual({ income: 150_050, expense: 230_025, borrow: 700_000, loan: 900_000, profit: -79_975, count: 6 });
     // 分页参数不影响统计
     expect(await get('?limit=1&offset=2')).toMatchObject({ income: 150_050, expense: 230_025 });
     // 日期、账户、类型筛选
-    expect(await get('?from=2026-11-01&to=2026-11-30')).toEqual({ income: 150_050, expense: 30_025, profit: 120_025, count: 3 });
-    expect(await get(`?accountId=${b.id}`)).toEqual({ income: 50_050, expense: 0, profit: 50_050, count: 1 });
-    expect(await get('?type=expense')).toEqual({ income: 0, expense: 230_025, profit: -230_025, count: 2 });
-    expect(await get('?type=loan')).toEqual({ income: 0, expense: 0, profit: 0, count: 0 });
+    expect(await get('?from=2026-11-01&to=2026-11-30')).toEqual({ income: 150_050, expense: 30_025, borrow: 700_000, loan: 900_000, profit: 120_025, count: 5 });
+    expect(await get(`?accountId=${b.id}`)).toEqual({ income: 50_050, expense: 0, borrow: 0, loan: 0, profit: 50_050, count: 1 });
+    expect(await get('?type=expense')).toEqual({ income: 0, expense: 230_025, borrow: 0, loan: 0, profit: -230_025, count: 2 });
+    expect(await get('?type=loan')).toEqual({ income: 0, expense: 0, borrow: 0, loan: 900_000, profit: 0, count: 1 });
+    expect(await get('?type=borrow')).toEqual({ income: 0, expense: 0, borrow: 700_000, loan: 0, profit: 0, count: 1 });
     // 没有命中数据
-    expect(await get('?from=2030-01-01')).toEqual({ income: 0, expense: 0, profit: 0, count: 0 });
+    expect(await get('?from=2030-01-01')).toEqual({ income: 0, expense: 0, borrow: 0, loan: 0, profit: 0, count: 0 });
+  });
+
+  it('借款/贷款统计为净额：借出减别人还钱、贷款减还贷', async () => {
+    const a = await makeAccount('甲');
+    const mk = (type: string, subType: string, amount: number) =>
+      post('/api/transactions', { occurredOn: '2026-11-01', type, subType, amount, accountId: a.id });
+    expect((await mk('borrow', 'lend', 100_000)).statusCode).toBe(201);
+    expect((await mk('borrow', 'repay_in', 30_000)).statusCode).toBe(201);
+    expect((await mk('loan', 'loan', 500_000)).statusCode).toBe(201);
+    expect((await mk('loan', 'repay_out', 120_000)).statusCode).toBe(201);
+    const s = (await ctx.app.inject({ url: '/api/transactions/summary' })).json() as { borrow: number; loan: number; count: number };
+    expect(s).toMatchObject({ borrow: 70_000, loan: 380_000, count: 4 });
+    // 按子分类筛选时只统计该子类型
+    const lend = (await ctx.app.inject({ url: '/api/transactions/summary?type=borrow&subType=lend' })).json() as { borrow: number };
+    expect(lend.borrow).toBe(100_000);
   });
 });
 describe('总览：指定时间段统计', () => {

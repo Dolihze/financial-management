@@ -53,6 +53,10 @@ export interface TransactionFilter {
 export interface TransactionSummary {
   income: number;
   expense: number;
+  /** 企信借别人钱（净额：借出 − 别人还钱） */
+  borrow: number;
+  /** 贷款（净额：贷款 − 还贷） */
+  loan: number;
   profit: number;
   count: number;
 }

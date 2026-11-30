@@ -247,22 +247,26 @@ export class TransactionService {
 
   /**
    * 按与 list 相同的筛选条件统计盈亏（忽略分页）：
-   * 收入合计、支出合计（正数）、盈亏 = 收入 − 支出。只统计收入/支出；借款/贷款是资金往来，不计入盈亏。
+   * 收入合计、支出合计（正数）、盈亏 = 收入 − 支出；借款/贷款是资金往来，不计入盈亏，单独统计（口径同总览，为净额）：
+   * - borrow（企信借别人钱）= 借出 − 别人还企信钱 = Σ(−分录)；
+   * - loan（贷款）= 贷款 − 还贷 = Σ分录。
+   * count 为命中的全部流水笔数（含借款/贷款）。
    */
-  summary(q: TransactionQuery = {}): { income: number; expense: number; profit: number; count: number } {
+  summary(q: TransactionQuery = {}): { income: number; expense: number; borrow: number; loan: number; profit: number; count: number } {
     const { whereSql, params } = this.buildFilter(q);
-    const extra = whereSql ? `${whereSql} AND` : 'WHERE';
     const row = this.db
       .prepare(
         `SELECT
            COALESCE(SUM(CASE WHEN t.type = 'income'  THEN l.amount END), 0) AS income,
            COALESCE(SUM(CASE WHEN t.type = 'expense' THEN -l.amount END), 0) AS expense,
+           COALESCE(SUM(CASE WHEN t.type = 'borrow'  THEN -l.amount END), 0) AS borrow,
+           COALESCE(SUM(CASE WHEN t.type = 'loan'    THEN l.amount END), 0) AS loan,
            COUNT(DISTINCT t.id) AS count
          FROM tx t JOIN tx_line l ON l.tx_id = t.id
-         ${extra} t.type IN ('income', 'expense')`
+         ${whereSql}`
       )
-      .get(...params) as { income: number; expense: number; count: number };
-    return { income: row.income, expense: row.expense, profit: row.income - row.expense, count: row.count };
+      .get(...params) as { income: number; expense: number; borrow: number; loan: number; count: number };
+    return { ...row, profit: row.income - row.expense };
   }
 
   /**

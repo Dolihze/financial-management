@@ -53,8 +53,19 @@ const page = reactive({ current: 1, size: DEFAULT_PAGE_SIZE, total: 0 });
 const items = ref<Transaction[]>([]);
 const loading = ref(false);
 
-/** 当前筛选条件下（全部页）的收入/支出/盈亏合计，由服务端统计 */
-const summary = ref<TransactionSummary>({ income: 0, expense: 0, profit: 0, count: 0 });
+/** 当前筛选条件下（全部页）的收入/支出/借款/贷款合计，由服务端统计 */
+const summary = ref<TransactionSummary>({ income: 0, expense: 0, borrow: 0, loan: 0, profit: 0, count: 0 });
+
+/** 统计栏按所选类型展示对应字段：全部=四项都展示，其余只展示该类型自己的合计 */
+const summaryItems = computed(() => {
+  const all = [
+    { type: 'income', label: '收入', value: summary.value.income, cls: 'tx-income' },
+    { type: 'expense', label: '支出', value: summary.value.expense, cls: 'tx-expense' },
+    { type: 'borrow', label: '企信借别人钱', value: summary.value.borrow, cls: '' },
+    { type: 'loan', label: '贷款', value: summary.value.loan, cls: '' }
+  ];
+  return filter.type ? all.filter((s) => s.type === filter.type) : all;
+});
 
 function currentFilter() {
   return {
@@ -92,8 +103,8 @@ const accountFilters = computed(() => base.accounts.map((a) => ({ text: a.name, 
 const subTypeFilters = (type: 'borrow' | 'loan', suffix = '') =>
   TRANSACTION_TYPE_SUB_TYPES[type].map((s) => ({ text: `${TRANSACTION_SUB_TYPE_LABELS[s]}${suffix}`, value: s as string }));
 /**
- * 分类筛选：收入、支出分类可能重名，未选类型时选项文字带上类型区分；
- * 已选某一类型时只列出该类型的分类（借款/贷款列出各自的子分类）。
+ * 分类筛选：分类种类多，未选类型时不提供筛选（选项为空，表头不显示筛选图标）；
+ * 选了某一类型后，只列出该类型的分类（借款/贷款列出各自的子分类）。
  */
 const categoryFilters = computed(() => {
   const plain = (list: Category[]) => list.map((c) => ({ text: c.name, value: c.id as string }));
@@ -101,13 +112,10 @@ const categoryFilters = computed(() => {
   if (filter.type === 'expense') return plain(base.expenseCategories);
   if (filter.type === 'borrow') return subTypeFilters('borrow');
   if (filter.type === 'loan') return subTypeFilters('loan');
-  return [
-    ...base.incomeCategories.map((c) => ({ text: `${c.name}（收入）`, value: c.id as string })),
-    ...base.expenseCategories.map((c) => ({ text: `${c.name}（支出）`, value: c.id as string })),
-    ...subTypeFilters('borrow', '（借款）'),
-    ...subTypeFilters('loan', '（贷款）')
-  ];
+  return [];
 });
+/** 仅在选定类型后分类列才支持筛选；未选类型时不传 filters / filter-method，表头不渲染筛选图标 */
+const categoryFilterable = computed(() => !!filter.type);
 const isSubTypeValue = (v: string): v is TransactionSubType => (TRANSACTION_SUB_TYPES as readonly string[]).includes(v);
 const counterpartyFilters = computed(() => base.counterparties.map((c) => ({ text: c.name, value: c.id })));
 
@@ -119,7 +127,11 @@ function onFilterChange(filters: Record<string, string[]>) {
   if ('type' in filters) {
     filter.type = one('type') as TransactionType | '';
     // 换了类型后，已选分类若不属于该类型则不再适用，清空避免带着看不见的筛选条件
-    if (filter.type === 'income' || filter.type === 'expense') {
+    if (!filter.type) {
+      // 清除类型后分类列不再提供筛选，已选分类一并清空
+      filter.categoryId = '';
+      filter.subType = '';
+    } else if (filter.type === 'income' || filter.type === 'expense') {
       const list = filter.type === 'income' ? base.incomeCategories : base.expenseCategories;
       if (!list.some((c) => c.id === filter.categoryId)) filter.categoryId = '';
       filter.subType = '';
@@ -464,11 +476,9 @@ onMounted(load);
 
     <div class="summary-bar">
       <span class="summary-count">共 {{ page.total }} 笔</span>
-      <span class="summary-item"><span class="summary-label">收入</span><b class="tx-income">{{ formatMoney(summary.income) }}</b></span>
-      <span class="summary-item"><span class="summary-label">支出</span><b class="tx-expense">{{ formatMoney(summary.expense) }}</b></span>
-      <span class="summary-item">
-        <span class="summary-label">盈亏</span>
-        <b :class="summary.profit > 0 ? 'tx-income' : summary.profit < 0 ? 'tx-expense' : ''">{{ formatMoney(summary.profit) }}</b>
+      <span v-for="s in summaryItems" :key="s.label" class="summary-item">
+        <span class="summary-label">{{ s.label }}</span>
+        <b :class="s.cls">{{ formatMoney(s.value) }}</b>
       </span>
     </div>
     <el-table :data="items" v-loading="loading" border class="tx-table" @filter-change="onFilterChange">
@@ -476,7 +486,7 @@ onMounted(load);
       <el-table-column
         column-key="type"
         label="类型"
-        width="220"
+        width="120"
         align="left"
         header-align="left"
         :filters="typeFilters"
@@ -489,15 +499,15 @@ onMounted(load);
       <el-table-column
         column-key="categoryId"
         label="分类"
-        width="180"
+        min-width="240"
         align="left"
         header-align="left"
-        :filters="categoryFilters"
-        :filter-method="() => true"
+        :filters="categoryFilterable ? categoryFilters : undefined"
+        :filter-method="categoryFilterable ? () => true : undefined"
         :filter-multiple="false"
         :filtered-value="filteredValue(filter.subType || filter.categoryId)"
       >
-        <template #default="{ row }">{{ categoryText(row) }}</template>
+        <template #default="{ row }"><span style="white-space: nowrap">{{ categoryText(row) }}</span></template>
       </el-table-column>
       <el-table-column
         prop="counterparty"

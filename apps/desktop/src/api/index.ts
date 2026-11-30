@@ -26,6 +26,7 @@ import type {
   UpdateProjectInput,
   BatchRecalcItem,
   BatchRecalcResult,
+  TransactionSubType,
   TransactionType
 } from '@fm/shared';
 import { del, get, getBaseUrl, patch, post, upload } from './http';
@@ -39,6 +40,8 @@ export interface TransactionFilter {
   accountId?: string;
   type?: TransactionType;
   categoryId?: string;
+  /** 借款/贷款的分类（子类型） */
+  subType?: TransactionSubType;
   counterpartyId?: string;
   from?: string;
   to?: string;

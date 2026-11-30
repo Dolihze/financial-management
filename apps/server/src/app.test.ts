@@ -2302,6 +2302,16 @@ describe('账户与余额', () => {
     const list = (await ctx.app.inject({ url: '/api/transactions?type=borrow' })).json() as { items: Array<{ subType: string }> };
     expect(list.items.map((t) => t.subType).sort()).toEqual(['lend', 'lend', 'repay_in']);
     expect(((await ctx.app.inject({ url: '/api/overview/integrity' })).json() as { ok: boolean }).ok).toBe(true);
+
+    // 按子类型（分类）筛选：列表与统计同一套条件；未知子类型 400
+    const bySub = async (sub: string) => (await ctx.app.inject({ url: `/api/transactions?subType=${sub}` })).json() as { total: number; items: Array<{ subType: string }> };
+    expect((await bySub('lend')).total).toBe(2);
+    expect((await bySub('repay_in')).items.map((t) => t.subType)).toEqual(['repay_in']);
+    expect((await bySub('loan')).total).toBe(2);
+    expect((await bySub('repay_out')).total).toBe(1);
+    const both = (await ctx.app.inject({ url: '/api/transactions?type=borrow&subType=loan' })).json() as { total: number };
+    expect(both.total).toBe(0); // 类型与子类型同时筛选取交集
+    expect((await ctx.app.inject({ url: '/api/transactions?subType=bogus' })).statusCode).toBe(400);
   });
 
   it('编辑借款/贷款分类：切换子类型会重写分录方向，余额随之变化；借款改收入则清空子类型', async () => {

@@ -47,6 +47,8 @@ export interface TransactionQuery {
   accountId?: string;
   type?: TransactionType;
   categoryId?: string;
+  /** 借款/贷款的分类（子类型）筛选 */
+  subType?: TransactionSubType;
   counterpartyId?: string;
   from?: string;
   to?: string;
@@ -202,6 +204,10 @@ export class TransactionService {
     if (q.categoryId) {
       where.push('t.category_id = ?');
       params.push(q.categoryId);
+    }
+    if (q.subType) {
+      where.push('t.sub_type = ?');
+      params.push(q.subType);
     }
     if (q.counterpartyId) {
       where.push('t.counterparty_id = ?');

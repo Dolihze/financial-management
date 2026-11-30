@@ -20,6 +20,7 @@ const querySchema = z.object({
   accountId: z.string().optional(),
   type: z.enum(TRANSACTION_TYPES).optional(),
   categoryId: z.string().optional(),
+  subType: z.enum(TRANSACTION_SUB_TYPES).optional(),
   counterpartyId: z.string().optional(),
   from: dateSchema.optional(),
   to: dateSchema.optional(),

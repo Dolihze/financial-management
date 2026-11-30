@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  TRANSACTION_SUB_TYPES,
   TRANSACTION_SUB_TYPE_LABELS,
   TRANSACTION_TYPES,
   TRANSACTION_TYPE_LABELS,
@@ -26,6 +27,8 @@ const filter = reactive({
   accountId: '' as string,
   type: '' as TransactionType | '',
   categoryId: '' as string,
+  /** 借款/贷款的分类（子类型）；与 categoryId 共用表头「分类」列的筛选，同一时刻只会有一个有值 */
+  subType: '' as TransactionSubType | '',
   counterpartyId: '' as string,
   /** 当前生效的日期范围，默认本月（null = 全部时间） */
   range: presetRange('month') as [string, string] | null
@@ -58,6 +61,7 @@ function currentFilter() {
     accountId: filter.accountId || undefined,
     type: filter.type || undefined,
     categoryId: filter.categoryId || undefined,
+    subType: filter.subType || undefined,
     counterpartyId: filter.counterpartyId || undefined,
     from: filter.range?.[0],
     to: filter.range?.[1]
@@ -84,16 +88,27 @@ async function load() {
 // ---- 表头筛选（服务端筛选，每列单选；column-key 即 filter 里的字段名） ----
 const typeFilters = TRANSACTION_TYPES.map((t) => ({ text: TRANSACTION_TYPE_LABELS[t], value: t }));
 const accountFilters = computed(() => base.accounts.map((a) => ({ text: a.name, value: a.id })));
-/** 分类筛选：收入、支出分类可能重名，未选类型时选项文字带上类型区分；已选收入/支出类型时只列出对应类型的分类 */
+/** 借款/贷款的分类选项（value 是子类型，与收支分类 id 不会重复） */
+const subTypeFilters = (type: 'borrow' | 'loan', suffix = '') =>
+  TRANSACTION_TYPE_SUB_TYPES[type].map((s) => ({ text: `${TRANSACTION_SUB_TYPE_LABELS[s]}${suffix}`, value: s as string }));
+/**
+ * 分类筛选：收入、支出分类可能重名，未选类型时选项文字带上类型区分；
+ * 已选某一类型时只列出该类型的分类（借款/贷款列出各自的子分类）。
+ */
 const categoryFilters = computed(() => {
-  const plain = (list: Category[]) => list.map((c) => ({ text: c.name, value: c.id }));
+  const plain = (list: Category[]) => list.map((c) => ({ text: c.name, value: c.id as string }));
   if (filter.type === 'income') return plain(base.incomeCategories);
   if (filter.type === 'expense') return plain(base.expenseCategories);
+  if (filter.type === 'borrow') return subTypeFilters('borrow');
+  if (filter.type === 'loan') return subTypeFilters('loan');
   return [
-    ...base.incomeCategories.map((c) => ({ text: `${c.name}（收入）`, value: c.id })),
-    ...base.expenseCategories.map((c) => ({ text: `${c.name}（支出）`, value: c.id }))
+    ...base.incomeCategories.map((c) => ({ text: `${c.name}（收入）`, value: c.id as string })),
+    ...base.expenseCategories.map((c) => ({ text: `${c.name}（支出）`, value: c.id as string })),
+    ...subTypeFilters('borrow', '（借款）'),
+    ...subTypeFilters('loan', '（贷款）')
   ];
 });
+const isSubTypeValue = (v: string): v is TransactionSubType => (TRANSACTION_SUB_TYPES as readonly string[]).includes(v);
 const counterpartyFilters = computed(() => base.counterparties.map((c) => ({ text: c.name, value: c.id })));
 
 /** 受控的已选值：分类被联动清空时，表头的选中状态同步取消 */
@@ -107,10 +122,19 @@ function onFilterChange(filters: Record<string, string[]>) {
     if (filter.type === 'income' || filter.type === 'expense') {
       const list = filter.type === 'income' ? base.incomeCategories : base.expenseCategories;
       if (!list.some((c) => c.id === filter.categoryId)) filter.categoryId = '';
+      filter.subType = '';
+    } else if (filter.type === 'borrow' || filter.type === 'loan') {
+      filter.categoryId = '';
+      if (filter.subType && !TRANSACTION_TYPE_SUB_TYPES[filter.type].includes(filter.subType)) filter.subType = '';
     }
   }
   if ('accountId' in filters) filter.accountId = one('accountId');
-  if ('categoryId' in filters) filter.categoryId = one('categoryId');
+  if ('categoryId' in filters) {
+    // 「分类」列的选项既有收支分类（id）也有借款/贷款的子分类，按值区分写入对应条件
+    const v = one('categoryId');
+    filter.categoryId = isSubTypeValue(v) ? '' : v;
+    filter.subType = isSubTypeValue(v) ? v : '';
+  }
   if ('counterpartyId' in filters) filter.counterpartyId = one('counterpartyId');
   search();
 }
@@ -390,10 +414,13 @@ async function removeTx(tx: Transaction) {
   }
 }
 
-/** 列表中的类型文字：借款/贷款带上分类，如「借款·别人还企信钱」 */
+/** 列表中的类型文字：收入 / 支出 / 借款 / 贷款 */
 function typeText(tx: Transaction): string {
-  const base = TRANSACTION_TYPE_LABELS[tx.type];
-  return tx.subType ? `${base}·${TRANSACTION_SUB_TYPE_LABELS[tx.subType]}` : base;
+  return TRANSACTION_TYPE_LABELS[tx.type];
+}
+/** 列表中的分类文字：收入/支出显示收支分类；借款/贷款显示子分类（如「别人还企信钱」「还贷」） */
+function categoryText(tx: Transaction): string {
+  return tx.subType ? TRANSACTION_SUB_TYPE_LABELS[tx.subType] : (tx.categoryName ?? '');
 }
 /** 展示"钱从哪来/到哪去" */
 function flowText(tx: Transaction): string {
@@ -460,20 +487,6 @@ onMounted(load);
         <template #default="{ row }">{{ typeText(row) }}</template>
       </el-table-column>
       <el-table-column
-        column-key="accountId"
-        label="资金流向（账户）"
-        min-width="240"
-        align="left"
-        header-align="left"
-        :filters="accountFilters"
-        :filter-method="() => true"
-        :filter-multiple="false"
-        :filtered-value="filteredValue(filter.accountId)"
-      >
-        <template #default="{ row }">{{ flowText(row) }}</template>
-      </el-table-column>
-      <el-table-column
-        prop="categoryName"
         column-key="categoryId"
         label="分类"
         width="180"
@@ -482,8 +495,10 @@ onMounted(load);
         :filters="categoryFilters"
         :filter-method="() => true"
         :filter-multiple="false"
-        :filtered-value="filteredValue(filter.categoryId)"
-      />
+        :filtered-value="filteredValue(filter.subType || filter.categoryId)"
+      >
+        <template #default="{ row }">{{ categoryText(row) }}</template>
+      </el-table-column>
       <el-table-column
         prop="counterparty"
         column-key="counterpartyId"
@@ -502,6 +517,19 @@ onMounted(load);
             {{ formatMoney(amountOf(row)) }}
           </span>
         </template>
+      </el-table-column>
+      <el-table-column
+        column-key="accountId"
+        label="资金流向（账户）"
+        min-width="240"
+        align="left"
+        header-align="left"
+        :filters="accountFilters"
+        :filter-method="() => true"
+        :filter-multiple="false"
+        :filtered-value="filteredValue(filter.accountId)"
+      >
+        <template #default="{ row }">{{ flowText(row) }}</template>
       </el-table-column>
       <el-table-column label="相关文件" width="190" align="left" header-align="left">
         <template #default="{ row }">

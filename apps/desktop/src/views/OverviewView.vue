@@ -158,7 +158,7 @@ onMounted(() => {
     </div>
 
     <div class="stat-row">
-      <el-card shadow="never" class="stat-card"><el-statistic title="公司现有金额" :value="formatMoney(data.totalBalance)" /></el-card>
+      <el-card shadow="never" class="stat-card"><el-statistic title="公司现有资金" :value="formatMoney(data.totalBalance)" value-style="color: var(--el-color-primary)" /></el-card>
       <el-card shadow="never" class="stat-card"><el-statistic title="收入" :value="formatMoney(period?.income ?? 0)" value-style="color: #f56c6c" /></el-card>
       <el-card shadow="never" class="stat-card"><el-statistic title="支出" :value="formatMoney(period?.expense ?? 0)" value-style="color: #67c23a" /></el-card>
       <!-- 别人欠企信的（借款未还余额）/ 贷款（未还余额）：分开统计，按往来单位列出，不受时间段影响 -->
@@ -187,7 +187,7 @@ onMounted(() => {
           <div class="pane">
             <el-tabs v-model="incomeTab">
               <el-tab-pane label="收入分类" name="category" />
-              <el-tab-pane label="收入来源" name="counterparty" />
+              <el-tab-pane label="收入明细" name="counterparty" />
             </el-tabs>
             <div class="pane-table">
               <el-table :data="incomePageRows" size="small" height="100%" :row-class-name="() => 'tall-row'" empty-text="该时间段没有收入数据">
@@ -205,7 +205,7 @@ onMounted(() => {
           <div class="pane">
             <el-tabs v-model="expenseTab">
               <el-tab-pane label="支出分类" name="category" />
-              <el-tab-pane label="支出去向" name="counterparty" />
+              <el-tab-pane label="支出明细" name="counterparty" />
             </el-tabs>
             <div class="pane-table">
               <el-table :data="expensePageRows" size="small" height="100%" :row-class-name="() => 'tall-row'" empty-text="该时间段没有支出数据">
@@ -221,11 +221,11 @@ onMounted(() => {
 
           <!-- 借款明细：按借款对象（往来单位）的未还余额（借出 − 别人已还），不受时间段影响 -->
           <div class="pane">
-            <div class="pane-title">借款明细</div>
+            <div class="pane-title">别人欠企信明细</div>
             <div class="pane-table">
               <el-table :data="borrowPageRows" size="small" height="100%" :row-class-name="() => 'tall-row'" empty-text="暂无借款记录">
                 <el-table-column type="index" :index="indexOf(borrowPage)" label="#" width="36" />
-                <el-table-column prop="name" label="借款对象" show-overflow-tooltip />
+                <el-table-column prop="name" label="欠企信对象" show-overflow-tooltip />
                 <el-table-column label="金额" width="132">
                   <template #default="{ row }"><b :class="row.amount < 0 ? 'money-out' : ''">{{ formatMoney(row.amount) }}</b></template>
                 </el-table-column>

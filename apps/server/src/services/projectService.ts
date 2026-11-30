@@ -452,15 +452,34 @@ export class ProjectService {
       const rule = POSTING_RULES[kind];
       if (input[rule.amount] <= 0) throw new AppError(`「${rule.label}」切换为「是」需要入账，但对应金额必须大于 0`, 400, 'VALIDATION');
     }
-    if (toPost.length > 0 && !input.postingAccountId) {
-      throw new AppError('切换为「是」会入账，请选择入账账户', 400, 'POSTING_ACCOUNT_REQUIRED');
+    // 每个入账字段各自的账户 / 日期 / 往来单位：postings[kind] 优先，缺省回退到顶层的 postingAccountId / postingDate / postingCounterpartyId
+    // （前端每次切换「是」都单独选择，互不覆盖；旧调用方只传顶层，则所有字段共用）。未指定日期用服务器本地日期
+    // （不能用 toISOString，UTC 与本地时区会差一天）。
+    const localToday = (() => {
+      const d = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    })();
+    const choiceOf = (kind: ProjectPostingKind) => {
+      const c = input.postings?.[kind];
+      return {
+        accountId: c?.accountId ?? input.postingAccountId,
+        date: c?.date ?? input.postingDate ?? localToday,
+        counterpartyId: c?.counterpartyId ?? input.postingCounterpartyId
+      };
+    };
+    for (const kind of toPost) {
+      if (!choiceOf(kind).accountId) {
+        throw new AppError('切换为「是」会入账，请选择入账账户', 400, 'POSTING_ACCOUNT_REQUIRED');
+      }
     }
-    // 支付下家入账必须指明收款的往来单位（下家）；上海院已支付 / 支付陈沛固定使用内置往来单位，传了 postingCounterpartyId 也忽略
+    // 支付下家入账必须指明收款的往来单位（下家）；上海院已支付 / 支付陈沛固定使用内置往来单位，传了往来单位也忽略
     if (toPost.includes('paid_subcontractor')) {
-      if (!input.postingCounterpartyId) {
+      const counterpartyId = choiceOf('paid_subcontractor').counterpartyId;
+      if (!counterpartyId) {
         throw new AppError('「支付下家」切换为「是」会入账，请选择往来单位', 400, 'POSTING_COUNTERPARTY_REQUIRED');
       }
-      const cp = this.db.prepare('SELECT 1 FROM counterparty WHERE id = ? AND archived = 0').get(input.postingCounterpartyId);
+      const cp = this.db.prepare('SELECT 1 FROM counterparty WHERE id = ? AND archived = 0').get(counterpartyId);
       if (!cp) throw new AppError('所选往来单位不存在', 404, 'NOT_FOUND');
     }
 
@@ -485,13 +504,6 @@ export class ProjectService {
       }
 
       const now = nowIso();
-      // 未指定时用服务器本地日期（不能用 toISOString，UTC 与本地时区会差一天）
-      const localToday = (() => {
-        const d = new Date();
-        const pad = (n: number) => String(n).padStart(2, '0');
-        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-      })();
-      const postingDate = input.postingDate ?? localToday;
       const postings: Array<{
         kind: ProjectPostingKind;
         action: 'post' | 'revert' | 'adjust';
@@ -500,6 +512,8 @@ export class ProjectService {
         /** adjust 时为调整前的金额 */
         previousAmount?: number;
         date?: string;
+        /** post 时入账到的账户 */
+        accountId?: string;
       }> = [];
 
       // 已入账字段的金额变化：调整原流水金额并在其备注追加修改记录（项目名称取修改后的名称）
@@ -526,21 +540,22 @@ export class ProjectService {
       for (const kind of toPost) {
         const rule = POSTING_RULES[kind];
         const amount = input[rule.amount];
+        const choice = choiceOf(kind);
         const txId = this.db.transaction(() =>
           this.txService.insertWithinTx({
-            occurredOn: postingDate,
+            occurredOn: choice.date,
             type: rule.txType,
             amount,
-            accountId: input.postingAccountId,
+            accountId: choice.accountId,
             categoryId: this.postingCategoryId(kind), // 内置分类；备注置空
-            counterpartyId: this.postingCounterpartyId(kind, input.postingCounterpartyId), // 上海院/陈沛固定，支付下家由用户选
+            counterpartyId: this.postingCounterpartyId(kind, choice.counterpartyId), // 上海院/陈沛固定，支付下家由用户选
             note: ''
           })
         )();
         this.db
           .prepare('INSERT INTO project_posting (id, project_id, kind, tx_id, active, created_at) VALUES (?,?,?,?,1,?)')
           .run(newId(), id, kind, txId, now);
-        postings.push({ kind, action: 'post', txId, amount, date: postingDate });
+        postings.push({ kind, action: 'post', txId, amount, date: choice.date, accountId: choice.accountId });
       }
 
       writeAudit(this.db, this.deviceId, 'project', id, 'update', {

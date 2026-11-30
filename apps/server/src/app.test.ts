@@ -794,6 +794,64 @@ describe('项目管理（Excel 导入）', () => {
       expect(await balance(acc)).toBe(1_000_000);
     });
 
+    it('按字段分别指定入账信息（postings）：收入与支出各入各的账户、各自的日期，互不覆盖；支付下家带自己的往来单位', async () => {
+      const { acc, id } = await setup();
+      const acc2 = (await makeAccount('第二账户', 500_000)).id;
+      const res = await patch(
+        id,
+        full({
+          shPaid: true,
+          paidSubcontractor: true,
+          postingAccountId: undefined,
+          postingCounterpartyId: undefined,
+          postings: {
+            qx_received: { accountId: acc, date: '2026-05-01' },
+            paid_subcontractor: { accountId: acc2, date: '2026-05-02', counterpartyId: cpId }
+          }
+        })
+      );
+      expect(res.statusCode).toBe(200);
+      // 收入入第一账户、分包费入第二账户
+      expect(await balance(acc)).toBe(1_000_000 + 80_000);
+      expect(await balance(acc2)).toBe(500_000 - 40_000);
+      const row = (kind: string) =>
+        ctx.db
+          .prepare("SELECT t.occurred_on AS d, t.counterparty_id AS cp FROM project_posting p JOIN tx t ON t.id=p.tx_id WHERE p.project_id=? AND p.kind=?")
+          .get(id, kind) as { d: string; cp: string | null };
+      expect(row('qx_received')).toMatchObject({ d: '2026-05-01' });
+      expect(row('paid_subcontractor')).toEqual({ d: '2026-05-02', cp: cpId });
+      // 审计里记录了各笔入账的账户
+      const audit = JSON.parse((ctx.db.prepare("SELECT payload FROM audit_log WHERE entity='project' AND entity_id=? AND action='update' ORDER BY rowid DESC LIMIT 1").get(id) as { payload: string }).payload) as {
+        postings: Array<{ kind: string; accountId?: string }>;
+      };
+      expect(audit.postings.find((p) => p.kind === 'qx_received')!.accountId).toBe(acc);
+      expect(audit.postings.find((p) => p.kind === 'paid_subcontractor')!.accountId).toBe(acc2);
+    });
+
+    it('postings 缺项回退到顶层 postingAccountId / postingDate；postings 中的账户优先于顶层；某个字段没有账户 400', async () => {
+      const { acc, id } = await setup();
+      const acc2 = (await makeAccount('第二账户', 500_000)).id;
+      // 只有支付陈沛在 postings 里指定了账户，上海院已支付回退到顶层账户 / 日期
+      expect(
+        (await patch(id, full({ shPaid: true, paidChenPei: true, postingAccountId: acc, postingDate: '2026-06-01', postings: { paid_chen_pei: { accountId: acc2 } } }))).statusCode
+      ).toBe(200);
+      expect(await balance(acc)).toBe(1_000_000 + 80_000);
+      expect(await balance(acc2)).toBe(500_000 - 5_000);
+      const d = ctx.db.prepare("SELECT t.occurred_on AS d FROM project_posting p JOIN tx t ON t.id=p.tx_id WHERE p.project_id=? AND p.kind='qx_received'").get(id) as { d: string };
+      expect(d.d).toBe('2026-06-01');
+
+      // 回退后再试：一个字段有账户、另一个字段既没有 postings 也没有顶层账户 -> 400，且整体不入账
+      await patch(id, full({ shPaid: false, paidChenPei: false }));
+      const before = (await txOf(acc)).length + (await txOf(acc2)).length;
+      const bad = await patch(id, full({ shPaid: true, paidChenPei: true, postingAccountId: undefined, postings: { paid_chen_pei: { accountId: acc2 } } }));
+      expect(bad.statusCode).toBe(400);
+      expect(bad.json()).toMatchObject({ code: 'POSTING_ACCOUNT_REQUIRED' });
+      expect((await txOf(acc)).length + (await txOf(acc2)).length).toBe(before);
+      // postings 里的非法日期 / 不存在的账户同样被拒
+      expect((await patch(id, full({ shPaid: true, postings: { qx_received: { accountId: acc, date: '2026-02-30' } } }))).statusCode).toBe(400);
+      expect((await patch(id, full({ shPaid: true, postings: { qx_received: { accountId: 'nope' } } }))).statusCode).toBe(404);
+    });
+
     it('「支付下家」切换为是必须选往来单位：缺少 400 POSTING_COUNTERPARTY_REQUIRED，不存在/已删除 404；项目与流水都不变；其它字段入账不需要往来单位', async () => {
       const { acc, id } = await setup();
       const missing = await patch(id, full({ paidSubcontractor: true, postingAccountId: acc, postingCounterpartyId: undefined, region: '不应保存' }));

@@ -10,6 +10,22 @@ const cents = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 /** 区域：仅甘肃电信 / 安徽铁通 */
 const area = z.enum(PROJECT_AREAS, { message: `区域只能是：${PROJECT_AREAS.join('、')}` });
 
+/** 入账日期，YYYY-MM-DD，且必须是真实存在的日期 */
+const postingDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, '入账日期格式应为 YYYY-MM-DD')
+  .refine((s) => {
+    const d = new Date(s + 'T00:00:00Z');
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+  }, '入账日期不是有效日期');
+
+/** 某个字段切换为是时用户选择的入账信息（账户 / 日期 / 往来单位），在服务层校验必填 */
+const postingChoice = z.object({
+  accountId: z.string().min(1).optional(),
+  date: postingDate.optional(),
+  counterpartyId: z.string().min(1).optional()
+});
+
 const updateSchema = z.object({
   // 批次号随所属合同派生，不能通过项目接口修改：即使请求里带了 batchNo 也会被忽略（zod 默认剔除未声明字段）
   /** 改归属合同：省略保持不变；批次号随新合同自动同步 */
@@ -34,13 +50,14 @@ const updateSchema = z.object({
   /** 「支付下家」切换为是时必填的往来单位（在服务层校验） */
   postingCounterpartyId: z.string().min(1).optional(),
   /** 入账日期，YYYY-MM-DD，且必须是真实存在的日期 */
-  postingDate: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, '入账日期格式应为 YYYY-MM-DD')
-    .refine((s) => {
-      const d = new Date(s + 'T00:00:00Z');
-      return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
-    }, '入账日期不是有效日期')
+  postingDate: postingDate.optional(),
+  /** 按字段分别指定入账账户 / 日期 / 往来单位；省略的项回退到上面的 postingAccountId / postingDate / postingCounterpartyId */
+  postings: z
+    .object({
+      qx_received: postingChoice.optional(),
+      paid_subcontractor: postingChoice.optional(),
+      paid_chen_pei: postingChoice.optional()
+    })
     .optional()
 });
 

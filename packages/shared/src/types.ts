@@ -289,14 +289,32 @@ export interface UpdateProjectInput {
   /** 备注；省略时保持原值 */
   note?: string;
   /**
-   * 本次保存中从「否」切到「是」的字段需要入账：指定入账账户（收入、支出都记到这个账户）。
+   * 本次保存中从「否」切到「是」的字段需要入账：指定入账账户。
+   * 同一次保存里多个字段入账时，它是各字段的默认值；某个字段在 postings 里单独指定了则以 postings 为准。
    * 没有字段从否切到是时可省略。
    */
   postingAccountId?: string;
-  /** 「支付下家」从否切到是时必填：入账流水的往来单位（收款的下家）。上海院已支付 / 支付陈沛固定使用内置往来单位「上海院」/「陈沛」，不需要传 */
+  /**
+   * 「支付下家」从否切到是时必填：入账流水的往来单位（收款的下家）。
+   * 上海院已支付 / 支付陈沛固定使用内置往来单位「上海院」/「陈沛」，不需要传。
+   */
   postingCounterpartyId?: string;
-  /** 入账日期 YYYY-MM-DD（流水的业务发生日期）；同一次保存里的多笔入账共用。省略时用服务器当天 */
+  /** 入账日期 YYYY-MM-DD（流水的业务发生日期）；同一次保存里多笔入账的默认值，省略时用服务器当天 */
   postingDate?: string;
+  /**
+   * 按字段分别指定入账的账户 / 日期 / 往来单位（每次切换「是」时用户各自选择，互不覆盖）。
+   * 键为入账类型；省略的项回退到上面的 postingAccountId / postingDate / postingCounterpartyId。
+   */
+  postings?: Partial<Record<ProjectPostingKind, ProjectPostingChoice>>;
+}
+
+/** 某个字段切换为「是」时用户选择的入账信息 */
+export interface ProjectPostingChoice {
+  accountId?: string;
+  /** YYYY-MM-DD */
+  date?: string;
+  /** 仅「支付下家」使用 */
+  counterpartyId?: string;
 }
 
 /** 批量重算的一项：金额为整数分（由前端按合同价与公式算出）；合同价与是/否标记不变 */

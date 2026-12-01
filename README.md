@@ -4,7 +4,7 @@
 
 **技术栈**：Tauri 2 + Vue 3 + Element Plus + Pinia ｜ 后端 Node.js (Fastify) + PostgreSQL ｜ npm workspaces monorepo
 
-> **多用户改造进度**：第一期（SQLite → PostgreSQL）、第二期（用户 / 角色 / 登录、审计记录操作人、乐观锁）已完成；附件对象存储 / 远程部署 / 前端远程模式 / 上线加固分别在第三 ~ 五期，见文末路线图。**当前 CORS 仍未收紧，不要直接暴露到公网。**
+> **多用户改造进度**：第一期（SQLite → PostgreSQL）、第二期（用户 / 角色 / 登录、审计记录操作人、乐观锁）、第三期（附件对象存储、后端容器化）已完成；前端远程模式 / 上线加固分别在第四、五期，见文末路线图。**当前 CORS 仍未收紧，不要直接暴露到公网。**
 
 ## 目录结构
 
@@ -45,7 +45,10 @@ financial-management/
 - **数据库**：PostgreSQL，连接串来自环境变量 `DATABASE_URL`（`postgres://用户:密码@主机:5432/库名`），缺失或格式错误后端拒绝启动。
   - 开发：`npm run dev` 自动在本机拉起**嵌入式 PostgreSQL**（`embedded-postgres`，npm 安装即可，不用单独装 PG），监听 `127.0.0.1:54329`，数据在 `%APPDATA%\financial-management\pgdata`（重启后保留），里面有开发库 `financial_management` 和演示库 `financial_management_demo` 两个互不影响的库。若设置了 `DATABASE_URL`，开发脚本就直接用它、不再启动嵌入式 PG。
   - 生产：连接托管的 PostgreSQL（如阿里云 RDS / 腾讯云 PostgreSQL），由云厂商负责备份与高可用。
-- 流水附件（相关文件）：文件本体目前仍存放在本机目录 `<数据目录>\attachments\`（可用 `FM_ATTACHMENTS_DIR` 覆盖），库里只存元数据。**这是单机时代的做法，多实例部署前必须改成对象存储（改造计划第三期）；在那之前，备份需要同时备份数据库和这个文件夹**。
+- **附件（流水 / 批次的相关文件）**：库里只存元数据与 `stored_name`（对象键），文件本体经 `BlobStore` 抽象（`services/blobStore.ts`）读写：
+  - 生产：**阿里云 OSS**（S3 兼容协议，`@aws-sdk/client-s3`，纯 JS），配置 `FM_OSS_*` 环境变量启用，见下文「部署」。
+  - 开发 / 单机：未配置 `FM_OSS_*` 时回退本机目录 `<数据目录>\attachments\`（可用 `FM_ATTACHMENTS_DIR` 覆盖）；**多实例部署必须使用 OSS**，否则不同实例看不到彼此的文件。
+  - 上传由后端中转（multipart，先写存储、再事务写元数据，失败回收对象）；下载由后端代理（每次都经过登录与权限校验，停用用户立即失效），**不使用预签名 URL，桶保持私有**。删除流水时在事务提交后尽力清理对象，清理失败只记日志，不影响删除结果。
 
 ## 用户、角色与登录
 
@@ -55,6 +58,34 @@ financial-management/
 - **首个管理员**：后端启动时若用户表为空，用环境变量 `FM_BOOTSTRAP_ADMIN_USER` / `FM_BOOTSTRAP_ADMIN_PASSWORD` 创建一次；`FM_JWT_SECRET`（≥32 字节随机串）必须配置，缺失或太短后端拒绝启动。开发环境（`npm run dev`）自动注入开发密钥并创建 `admin` / `Admin12345`。
 - **审计**：每次写操作记录操作人（`audit_log.actor_id / actor_name`），管理员可在「设置 → 操作日志」查看。
 - **乐观锁**：所有修改 / 归档 / 删除请求都必须带打开页面时拿到的 `version`（PATCH 与 POST 的请求体里，DELETE 在查询参数 `?version=N`），缺失 400；别人先改过则 409 `VERSION_CONFLICT`，前端提示并刷新。
+## 部署（容器 + 托管 PostgreSQL + 阿里云 OSS）
+
+仓库根提供 `Dockerfile`、`docker-compose.yml`、`.env.example`。密钥只通过环境变量传入，不进镜像也不进仓库（`.env` 已在 `.gitignore`）。
+
+```powershell
+copy .env.example .env          # 填写 DATABASE_URL / FM_JWT_SECRET / FM_OSS_* 等
+docker compose up -d --build    # 构建镜像并启动后端（默认只绑定 127.0.0.1:17890）
+# 本地联调（不连云，额外起 PostgreSQL + MinIO）：docker compose --profile local up -d --build，.env 填法见 docker-compose.yml 顶部注释
+```
+
+- **镜像**：多阶段构建，`npm run bundle:docker -w @fm/server` 把后端打成单个纯 JS 的 `server.cjs`（不依赖 Rust / Tauri），运行镜像 `node:24-slim`、非 root、`HEALTHCHECK` 探活 `/api/health`。
+- **环境变量**：
+
+  | 变量 | 必填 | 说明 |
+  |---|---|---|
+  | `DATABASE_URL` | 是 | 托管 PostgreSQL（如阿里云 RDS）连接串；RDS 白名单放行运行容器的机器 |
+  | `FM_JWT_SECRET` | 是 | 至少 32 字节随机串 |
+  | `FM_BOOTSTRAP_ADMIN_USER / _PASSWORD` | 首次 | 用户表为空时创建首个管理员 |
+  | `FM_OSS_BUCKET / FM_OSS_REGION / FM_OSS_ACCESS_KEY_ID / FM_OSS_ACCESS_KEY_SECRET` | 启用 OSS 时四项必填 | 全不设 = 本机目录；**只配一部分后端拒绝启动**并指出缺哪几项 |
+  | `FM_OSS_ENDPOINT` | 否 | 默认 `https://<region>.aliyuncs.com`；ECS 与桶同地域可填内网端点（`https://oss-cn-hangzhou-internal.aliyuncs.com`）免流量费 |
+  | `FM_OSS_PREFIX` | 否 | 对象键前缀（如 `fm-prod/`），一个桶多环境 |
+  | `FM_OSS_FORCE_PATH_STYLE` | 否 | 路径风格寻址，`1` 启用；阿里云 OSS 不要设，MinIO 联调设 `1` |
+  | `FM_COOKIE_SECURE` | 上线时 | 有 HTTPS 之后设 `1` |
+
+- **OSS 桶要求**：私有读写；开启服务端加密（SSE-OSS）；建议开启版本控制 / 防误删；使用 RAM 子账号，只授予该桶的 `oss:PutObject`、`oss:GetObject`、`oss:DeleteObject`（以及按前缀限定的资源范围），不要用主账号密钥。
+- **尚未做（第五期）**：HTTPS 反向代理、CORS 白名单、登录限流、监控与备份恢复演练。在此之前不要把端口直接暴露到公网。
+- 本机无 Docker 时的等价自检：`npm run bundle:docker -w @fm/server` 能生成 `apps/server/dist-docker/server.cjs`，在空目录里 `node server.cjs` 能加载并校验配置。
+
 ## 核心数据规则（不要破坏）
 
 1. **金额一律为整数分**（`number`，如 12.34 元 = `1234`），禁止浮点。转换只用 `@fm/shared` 的 `toCents/fromCents`。
@@ -97,7 +128,7 @@ npm run seed -w @fm/server -- --reset
 # 打包发布（一条命令，产物在 apps/desktop/src-tauri/target/release/bundle/nsis/）
 npm run package
 # 等价于分步执行：
-#   npm run bundle -w @fm/server   先打包后端（esbuild 单文件 server.cjs，已无原生模块）
+#   npm run bundle -w @fm/server   先打包后端（esbuild 单文件 server.cjs，已无原生模块；容器镜像用 npm run bundle:docker -w @fm/server）
 #   npm run tauri:build            生成 NSIS 安装包
 # 注意：发布版 sidecar 需要环境变量 FM_DATABASE_URL（PostgreSQL 连接串）才能启动后端；
 #       这只是过渡期做法，多用户上线后桌面端改为连接远程服务器、不再随包启动后端（改造计划第四期）。
@@ -137,8 +168,8 @@ npm run package
 | GET/POST | `/api/transactions` | 流水查询（账户/类型/日期/关键字）/ 记账 |
 | PATCH | `/api/transactions/:id` | 编辑流水（全部字段整体提交，校验同新增；分录重写，审计记录修改前后内容）。由项目入账生成的流水（`linkedToProject`）不能编辑，409 `TX_LINKED_TO_PROJECT` |
 | DELETE | `/api/transactions/:id` | 删除流水（物理删除，分录与附件一并删除，写审计）。由项目入账生成的流水不能单独删除（409 `TX_LINKED_TO_PROJECT`），需在项目里把对应字段切回「否」 |
-| GET/POST | `/api/transactions/:id/attachments` | 流水相关文件：列表 / 上传（multipart，字段 `file`，单个 ≤20MB，每笔 ≤20 个） |
-| POST | `/api/attachments/:id/remove` | 「删除」流水文件：软删除（保留记录与磁盘文件，列表/下载不再返回，释放名额，写审计 `detach`）；整笔流水被删除时才连文件一并清理 |
+| GET/POST | `/api/transactions/:id/attachments` | 流水相关文件：列表 / 上传（multipart，字段 `file`，单个 ≤20MB，每笔 ≤20 个；文件写入 BlobStore：OSS 或本机目录） |
+| POST | `/api/attachments/:id/remove` | 「删除」流水文件：软删除（保留记录与存储里的文件，列表/下载不再返回，释放名额，写审计 `detach`）；整笔流水被删除时才连文件一并清理 |
 | GET | `/api/attachments/:id/file` | 取文件内容（图片/PDF 内联预览，其余强制下载） |
 | GET | `/api/overview` | 总览：现有金额、各账户、本月收支、趋势、分类、借款/贷款（分开统计） |
 | GET | `/api/overview/integrity` | 数据完整性校验 |
@@ -175,7 +206,7 @@ npm run package
 - [x] 单机版骨架：账户、记账（收入/支出/借款/贷款）、总览、Excel 导入、删除/撤销、审计日志
 - [x] **多用户改造·第一期：数据层迁移到 PostgreSQL**（异步数据层、事务内行锁 / 咨询锁 / 唯一索引防并发、并发测试，见 `src/concurrency.test.ts`）
 - [x] **多用户改造·第二期：用户 / 角色（管理员、会计）/ 登录（JWT access + refresh 轮换）、审计记录操作人、乐观锁**（`version` 列，请求体带 version，冲突 409 `VERSION_CONFLICT`），前端有登录页、用户管理、操作日志
-- [ ] 第三期：附件改对象存储（OSS / COS，私有桶）、后端容器化、部署到云
+- [x] **多用户改造·第三期：附件改对象存储（阿里云 OSS，私有桶，后端中转上传 / 代理下载）、后端容器化（Dockerfile + 示例 compose）**；真实上云（建桶、RAM 账号、RDS、容器运行环境）由运维按「部署」一节操作
 - [ ] 第四期：前端登录页，Web 与 Tauri 远程模式（桌面壳不再随包启动后端）
 - [ ] 第五期：安全加固（HTTPS、CORS 白名单、限流）、监控告警、备份恢复演练，再正式上线
 - [ ] 对账（银行流水核对）、报表导出（Excel/PDF）

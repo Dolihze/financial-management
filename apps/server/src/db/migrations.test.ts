@@ -43,7 +43,7 @@ describe('数据库初始 schema（迁移已压平为单个 v1）', () => {
     db.close();
   });
 
-  it('项目表：只有「上海院已支付」sh_paid，没有任何旧的结算 / 90% / 10% 列；sh_paid 默认否且只允许 0/1', () => {
+  it('项目表：只有「企信收到钱」sh_paid，没有任何旧的结算 / 90% / 10% 列；sh_paid 默认否且只允许 0/1', () => {
     const db = open();
     const cols = columns(db, 'project');
     expect(cols).toEqual(expect.arrayContaining(['sh_paid', 'paid_subcontractor', 'paid_chen_pei', 'contract_id', 'batch_no', 'note', 'qx_received']));

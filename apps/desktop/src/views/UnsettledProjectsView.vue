@@ -202,7 +202,7 @@ async function submit() {
   dlg.saving = true;
   try {
     if (dlg.editing) {
-      // 上海院已支付（shPaid）省略 = 保持原值，不触发入账；表单不涉及的字段沿用原值
+      // 企信收到钱（shPaid）省略 = 保持原值，不触发入账；表单不涉及的字段沿用原值
       await api.projects.update(dlg.editing.id, {
         ...body,
         paidSubcontractor: dlg.editing.paidSubcontractor,
@@ -261,7 +261,7 @@ function calculate() {
 }
 
 // ---------- 批量计算：勾选项目，按合同价和公式重算 企信实收 / 企信支付下家 / 陈沛 / 企信利润 ----------
-// 未结算项目没有入账（上海院已支付等标记都不涉及流水），所以这里只改项目上的金额，不影响记账流水
+// 未结算项目没有入账（企信收到钱等标记都不涉及流水），所以这里只改项目上的金额，不影响记账流水
 const toolbarFormulaVisible = ref(false);
 const checked = ref<Project[]>([]); // 勾选的项目（跨分页保留，靠 row-key + reserve-selection）
 const tableRef = ref<{ clearSelection: () => void }>();

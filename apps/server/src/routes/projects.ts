@@ -1,4 +1,4 @@
-﻿import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PROJECT_AREAS } from '@fm/shared';
 import type { Services } from '../app';
@@ -39,7 +39,7 @@ const updateSchema = z.object({
   qxSubcontractFee: cents,
   chenPei: cents,
   qxProfit: cents,
-  /** 上海院已支付：可省略，省略时保持原值（不入账/不回退）；否→是入账（金额取企信实收），是→否回退 */
+  /** 企信收到钱：可省略，省略时保持原值（不入账/不回退）；否→是入账（金额取企信实收），是→否回退 */
   shPaid: z.boolean().optional(),
   paidSubcontractor: z.boolean(),
   paidChenPei: z.boolean(),
@@ -61,7 +61,7 @@ const updateSchema = z.object({
     .optional()
 });
 
-/** 新建项目：不归属合同（出现在未结算项目表）、上海院已支付固定为否，所以不接收这些字段 */
+/** 新建项目：不归属合同（出现在未结算项目表）、企信收到钱固定为否，所以不接收这些字段 */
 const createSchema = z.object({
   /** 区域：可省略，省略时为甘肃电信 */
   area: area.optional(),

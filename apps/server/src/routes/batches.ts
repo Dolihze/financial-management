@@ -34,7 +34,7 @@ export function registerBatchRoutes(app: FastifyInstance, { batches }: Services)
   });
 
   /**
-   * 存档：手动挑选若干批次；存档时再校验一次，批次下所有项目的上海院已支付 / 支付下家 / 支付陈沛必须全部为是（安徽铁通只要求上海院已支付为是），
+   * 存档：手动挑选若干批次；存档时再校验一次，批次下所有项目的企信收到钱 / 支付下家 / 支付陈沛必须全部为是（安徽铁通只要求企信收到钱为是），
    * 任一批次不满足则 409 并整体拒绝（都不存档）。固定路径，先于 /api/batches/:id 注册。
    */
   app.post('/api/batches/seal', async (req) => batches.seal(sealSchema.parse(req.body).batchIds));

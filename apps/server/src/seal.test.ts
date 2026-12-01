@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp, type BuiltApp } from './app';
 
 /**
- * 批次存档：手动挑选批次进入存档，存档时校验批次下所有项目「上海院已支付 / 支付下家 / 支付陈沛」全为是（安徽铁通只要求上海院已支付 = 企信收到钱）；
+ * 批次存档：手动挑选批次进入存档，存档时校验批次下所有项目「企信收到钱 / 支付下家 / 支付陈沛」全为是（安徽铁通只要求企信收到钱）；
  * 存档批次整批只读（批次、合同、项目、文件、Excel 导入），取消存档后恢复可编辑。
  */
 let ctx: BuiltApp;
@@ -47,7 +47,7 @@ interface Seeded {
   projectIds: string[];
 }
 
-/** 建一个批次 + 一个合同 + n 个项目；flags 为每个项目的三项流程（上海院已支付 / 支付下家 / 支付陈沛）是否为是 */
+/** 建一个批次 + 一个合同 + n 个项目；flags 为每个项目的三项流程（企信收到钱 / 支付下家 / 支付陈沛）是否为是 */
 async function seed(batchNo: number, flags: Array<[boolean, boolean, boolean]>, contractNo = `HT-${batchNo}`): Promise<Seeded> {
   const batchId = ((await post('/api/batches', { batchNo })).json() as { id: string }).id;
   const projectIds: string[] = [];
@@ -107,14 +107,14 @@ describe('存档：挑选批次 + 校验', () => {
     expect(msg).toContain('项目3-2'); // 缺「支付下家」
     expect(msg).toMatch(/项目3-2.*支付下家/);
     expect(msg).toContain('项目3-3'); // 三项都缺
-    expect(msg).toMatch(/项目3-3.*上海院已支付、支付下家、支付陈沛/);
+    expect(msg).toMatch(/项目3-3.*企信收到钱、支付下家、支付陈沛/);
     expect(msg).not.toContain('项目3-1'); // 走完的不列出
     expect(await sealed(true)).toEqual([]);
   });
 
   it('三项里任意一项为否都算没走完：逐项验证', async () => {
     const cases: Array<[number, [boolean, boolean, boolean], string]> = [
-      [10, [false, true, true], '上海院已支付'],
+      [10, [false, true, true], '企信收到钱'],
       [11, [true, false, true], '支付下家'],
       [12, [true, true, false], '支付陈沛']
     ];
@@ -207,7 +207,7 @@ describe('存档：挑选批次 + 校验', () => {
     expect(res.json()[0].sealedAt).toEqual(expect.any(String));
   });
 
-  it('安徽铁通：有项目企信收到钱为否 -> 409，只提示缺「企信收到钱」（上海院已支付），不提支付下家 / 支付陈沛', async () => {
+  it('安徽铁通：有项目企信收到钱为否 -> 409，只提示缺「企信收到钱」，不提支付下家 / 支付陈沛', async () => {
     const b = await seedAnhui(2026, [true, false]);
     const res = await post('/api/batches/seal', { batchIds: [b.batchId] });
     expect(res.statusCode).toBe(409);
@@ -217,7 +217,7 @@ describe('存档：挑选批次 + 校验', () => {
     expect(msg).toContain('1 个项目');
     expect(msg).toContain('安徽2026-2');
     expect(msg).not.toContain('安徽2026-1');
-    expect(msg).toMatch(/安徽2026-2.*未完成：上海院已支付）/);
+    expect(msg).toMatch(/安徽2026-2.*未完成：企信收到钱）/);
     expect(msg).not.toMatch(/未完成：[^）]*支付下家/);
     expect(msg).not.toMatch(/未完成：[^）]*支付陈沛/);
     expect(await sealed(true)).toEqual([]);

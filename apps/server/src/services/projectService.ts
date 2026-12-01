@@ -1,4 +1,4 @@
-﻿import ExcelJS from 'exceljs';
+import ExcelJS from 'exceljs';
 import {
   DEFAULT_PROJECT_AREA,
   PROJECT_AREAS,
@@ -26,11 +26,11 @@ import { TransactionService } from './transactionService';
 
 /**
  * 三个「是/否」字段 与 记账流水 的对应关系：
- * - 上海院已支付   -> 收入，金额取「企信实收」（入账类型沿用 qx_received，历史流水不受影响）；只有已归入合同的项目才能设为是
+ * - 企信收到钱   -> 收入，金额取「企信实收」（入账类型沿用 qx_received，历史流水不受影响）；只有已归入合同的项目才能设为是
  * - 支付下家       -> 支出，金额取「企信支付下家」
  * - 支付陈沛       -> 支出，金额取「陈沛」
  * 入账流水统一带内置分类（category），备注置空；往来单位：
- * - 上海院已支付 -> 固定为内置往来单位「上海院」；支付陈沛 -> 固定为内置往来单位「陈沛」（均不需要用户选择）；
+ * - 企信收到钱 -> 固定为内置往来单位「上海院」；支付陈沛 -> 固定为内置往来单位「陈沛」（均不需要用户选择）；
  * - 支付下家 -> 由用户在入账时选择（必填，postingCounterpartyId）。
  * 是否结算（已结算 / 未结算项目）不再由字段表示，而由项目的合同（contract_id）是否有值判断。
  */
@@ -47,7 +47,7 @@ const POSTING_RULES: Record<
     counterparty: string | null;
   }
 > = {
-  qx_received: { label: '上海院已支付', txType: 'income', flag: 'shPaid', amount: 'qxReceived', category: PROJECT_INCOME_CATEGORY_NAME, counterparty: '上海院' },
+  qx_received: { label: '企信收到钱', txType: 'income', flag: 'shPaid', amount: 'qxReceived', category: PROJECT_INCOME_CATEGORY_NAME, counterparty: '上海院' },
   paid_subcontractor: { label: '支付下家', txType: 'expense', flag: 'paidSubcontractor', amount: 'qxSubcontractFee', category: '企信支付下家分包费', counterparty: null },
   paid_chen_pei: { label: '支付陈沛', txType: 'expense', flag: 'paidChenPei', amount: 'chenPei', category: '企信支付陈沛', counterparty: '陈沛' }
 };
@@ -211,7 +211,7 @@ export class ProjectService {
   }
 
   /**
-   * 入账流水的往来单位 id：固定单位的字段（上海院已支付 / 支付陈沛）按名称取内置往来单位；
+   * 入账流水的往来单位 id：固定单位的字段（企信收到钱 / 支付陈沛）按名称取内置往来单位；
    * 支付下家取用户选择的 postingCounterpartyId。内置单位不可删改，正常情况下一定存在；
    * 极端情况（如被手工改库）找不到则不带往来单位，入账仍可进行。
    */
@@ -265,7 +265,7 @@ export class ProjectService {
   }
 
   /**
-   * 新建项目（未结算项目表的「新建项目」）：不归属合同（即未结算）、上海院已支付/支付下家/支付陈沛 = 否，不入账。
+   * 新建项目（未结算项目表的「新建项目」）：不归属合同（即未结算）、企信收到钱/支付下家/支付陈沛 = 否，不入账。
    * 项目名称在未归档项目中唯一（Excel 导入以名称匹配）。
    */
   create(input: CreateProjectInput): Project {
@@ -426,12 +426,12 @@ export class ProjectService {
     for (const kind of POSTING_KINDS) {
       const rule = POSTING_RULES[kind];
       const wasYes = current[rule.flag];
-      // 该字段在入参里省略时，视为保持当前值：既不入账也不回退（如未结算项目页的编辑不涉及「上海院已支付」）
+      // 该字段在入参里省略时，视为保持当前值：既不入账也不回退（如未结算项目页的编辑不涉及「企信收到钱」）
       const isYes = input[rule.flag] ?? wasYes;
       const posted = current.postedKinds.includes(kind);
-      // 上海院已支付只对已结算（已归入合同）的项目有意义：未归入合同的项目不能切换为是
+      // 企信收到钱只对已结算（已归入合同）的项目有意义：未归入合同的项目不能切换为是
       if (kind === 'qx_received' && !wasYes && isYes && !current.contractId) {
-        throw new AppError('项目尚未归入合同（未结算），不能将「上海院已支付」设为是', 409, 'PROJECT_NOT_IN_CONTRACT');
+        throw new AppError('项目尚未归入合同（未结算），不能将「企信收到钱」设为是', 409, 'PROJECT_NOT_IN_CONTRACT');
       }
       if (!wasYes && isYes) toPost.push(kind);
       else if (wasYes && !isYes && posted) toRevert.push(kind);
@@ -473,7 +473,7 @@ export class ProjectService {
         throw new AppError('切换为「是」会入账，请选择入账账户', 400, 'POSTING_ACCOUNT_REQUIRED');
       }
     }
-    // 支付下家入账必须指明收款的往来单位（下家）；上海院已支付 / 支付陈沛固定使用内置往来单位，传了往来单位也忽略
+    // 支付下家入账必须指明收款的往来单位（下家）；企信收到钱 / 支付陈沛固定使用内置往来单位，传了往来单位也忽略
     if (toPost.includes('paid_subcontractor')) {
       const counterpartyId = choiceOf('paid_subcontractor').counterpartyId;
       if (!counterpartyId) {
@@ -592,7 +592,7 @@ export class ProjectService {
     ws.addRow([...PROJECT_IMPORT_HEADERS]);
     ws.addRow(['', '', '', '', '合计', 1500000, 1000000, 600000, 100000, 300000, '', '', '', '']);
     ws.addRow(['HT-2026-001', '第1批', '甘肃电信', '天水', '示例项目A', 1000000, 800000, 400000, 50000, 200000, '是', '是', '否', '']);
-    // 未结算项目：合同编号留空（有合同编号 = 已归入合同 = 已结算项目）；上海院已支付只是标记，导入不入账
+    // 未结算项目：合同编号留空（有合同编号 = 已归入合同 = 已结算项目）；企信收到钱只是标记，导入不入账
     ws.addRow(['', '', '安徽铁通', '合肥', '示例项目B', 500000, 200000, 200000, 50000, 100000, '否', '否', '否', '示例备注']);
     ws.getRow(1).font = { bold: true };
     ws.columns.forEach((c) => (c.width = 18));
@@ -693,7 +693,7 @@ export class ProjectService {
           qxSubcontractFee: money('企信支付下家'),
           chenPei: money('陈沛'),
           qxProfit: money('企信利润'),
-          shPaid: yesNo('上海院已支付'),
+          shPaid: yesNo('企信收到钱'),
           paidSubcontractor: yesNo('支付下家'),
           paidChenPei: yesNo('支付陈沛'),
           note: text('备注', 500, '备注')
@@ -801,10 +801,10 @@ export class ProjectService {
   }
 
   /**
-   * 「上海院已支付」只对已结算（已归入合同）的项目有意义：导入后项目没有合同、却被标记为「是」时按行报错（预览与确认导入一致）。
+   * 「企信收到钱」只对已结算（已归入合同）的项目有意义：导入后项目没有合同、却被标记为「是」时按行报错（预览与确认导入一致）。
    * 按导入后的最终状态判断：
    * - 有「合同编号」列按单元格（空 = 脱离合同）；没有该列则新增项目没有合同、已有项目沿用原归属；
-   * - 「上海院已支付」缺列：新增为否、已有沿用原值；已入账（有收入流水）的项目导入不会覆盖该标记，视为是；
+   * - 「企信收到钱」缺列：新增为否、已有沿用原值；已入账（有收入流水）的项目导入不会覆盖该标记，视为是；
    * - 已入账的项目若被导入脱离合同，也属于「没有合同却已支付」，同样拒绝。
    * 注意：错误信息里的行号是 Excel 的行号。
    */
@@ -825,7 +825,7 @@ export class ProjectService {
 
       errors.push({
         row: r.row,
-        message: `项目「${r.name}」没有合同编号（未结算），但「上海院已支付」为「是」：请先填写合同编号，或将「上海院已支付」改为「否」`
+        message: `项目「${r.name}」没有合同编号（未结算），但「企信收到钱」为「是」：请先填写合同编号，或将「企信收到钱」改为「否」`
       });
     }
   }

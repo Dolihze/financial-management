@@ -118,7 +118,7 @@ export const api = {
     },
     get: (id: string) => get<Batch>(`/api/batches/${id}`),
     /**
-     * 存档：手动挑选若干批次。存档时后端再校验一次（批次下所有项目的上海院已支付/支付下家/支付陈沛都为是），
+     * 存档：手动挑选若干批次。存档时后端再校验一次（批次下所有项目的企信收到钱/支付下家/支付陈沛都为是），
      * 不满足则整体拒绝（409，message 里指出是哪个项目缺哪一步）。
      */
     seal: (batchIds: string[]) => post<Batch[]>('/api/batches/seal', { batchIds }),
@@ -173,7 +173,7 @@ export const api = {
     /** 项目里已出现过的地市（去重）。项目表单的地市下拉改用 api.regions.list(area)（区域管理里维护的字典） */
     regions: () => get<string[]>('/api/projects/regions'),
     get: (id: string) => get<Project>(`/api/projects/${id}`),
-    /** 新建项目：不归属合同（出现在未结算项目表）、上海院已支付 = 否 */
+    /** 新建项目：不归属合同（出现在未结算项目表）、企信收到钱 = 否 */
     create: (body: CreateProjectInput) => post<Project>('/api/projects', body),
     update: (id: string, body: UpdateProjectInput) => patch<Project>(`/api/projects/${id}`, body),
     /** 批量重算金额：已入账字段会同步调整对应流水的金额并在流水备注留下记录；整批同一事务 */

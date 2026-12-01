@@ -161,7 +161,7 @@ export const migrations: Migration[] = [
       CREATE INDEX idx_contract_batch_id ON contract(batch_id);
 
       -- 项目（只有一张表）：是否结算由 contract_id 是否有值区分——有合同 = 已结算，没有 = 未结算。
-      -- 金额一律整数分。sh_paid（上海院已支付）否→是时按企信实收入账，由 project_posting 记录对应流水。
+      -- 金额一律整数分。sh_paid（企信收到钱）否→是时按企信实收入账，由 project_posting 记录对应流水。
       CREATE TABLE project (
         id                  TEXT PRIMARY KEY,
         contract_no         TEXT NOT NULL,
@@ -188,7 +188,7 @@ export const migrations: Migration[] = [
       CREATE INDEX idx_project_contract_id ON project(contract_id);
       CREATE INDEX idx_project_created ON project(created_at);
 
-      -- 项目入账记录：qx_received=上海院已支付(收入) / paid_subcontractor=支付下家(支出) / paid_chen_pei=支付陈沛(支出)
+      -- 项目入账记录：qx_received=企信收到钱(收入) / paid_subcontractor=支付下家(支出) / paid_chen_pei=支付陈沛(支出)
       -- 同一项目同一类型同时只能有一条有效（active = 1）记录
       CREATE TABLE project_posting (
         id          TEXT PRIMARY KEY,

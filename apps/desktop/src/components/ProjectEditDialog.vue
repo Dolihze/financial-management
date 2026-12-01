@@ -34,7 +34,7 @@ const showFull = computed(() => (project.value ? usesSubcontractFields(project.v
 
 /**
  * 详情页可切换的「是/否」字段：对应入账方向、金额列（与后端 POSTING_RULES 一致）。
- * 「上海院已支付」（shPaid）切换为是时，按企信实收入账（收入）；切回否则回退。
+ * 「企信收到钱」（shPaid）切换为是时，按企信实收入账（收入）；切回否则回退。
  * 已入账后金额仍可修改：保存时后端同步调整对应流水的金额，并在流水备注里留下修改记录。
  */
 type FlagKey = 'shPaid' | 'paidSubcontractor' | 'paidChenPei';
@@ -189,7 +189,7 @@ async function confirmFlag(flag: ToggleKey, next: boolean): Promise<boolean> {
       });
       // 支出方向叫「出账」账户/日期，收入方向叫「入账」
       const verb = meta.direction === '支出' ? '出账' : '入账';
-      // 「支付下家」入账需要指明收款的往来单位（下家）；上海院已支付 / 支付陈沛固定使用内置往来单位，不需要选
+      // 「支付下家」入账需要指明收款的往来单位（下家）；企信收到钱 / 支付陈沛固定使用内置往来单位，不需要选
       const needCounterparty = flag === 'paidSubcontractor';
       if (needCounterparty) await base.loadCounterparties(); // 往来单位可能刚在流水页增删，取最新的
       /** 一行「标签 + 控件」：标签固定宽度且不换行，控件撑满剩余宽度 */
@@ -301,7 +301,7 @@ const newlyPosted = computed(() => {
   return (['shPaid', 'paidSubcontractor', 'paidChenPei'] as ToggleKey[]).filter((k) => form[k] && !p[k]);
 });
 /**
- * 「上海院已支付 / 支付下家 / 支付陈沛」三项只对已结算的项目有意义：未结算项目（未归入合同）隐藏。
+ * 「企信收到钱 / 支付下家 / 支付陈沛」三项只对已结算的项目有意义：未结算项目（未归入合同）隐藏。
  * 例外：只要任意一项已勾选或已入账，就照常显示，避免把已有的数据藏起来。
  * 隐藏只影响界面；表单状态与提交值保持不变，所以保存不会改变这三项（也不会误回退已入账的流水）。
  */

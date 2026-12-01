@@ -63,13 +63,13 @@ describe('账户类型与字段', () => {
 });
 
 /**
- * 导入测试默认表头：不含可选列「上海院已支付」（缺列 = 不涉及）；
+ * 导入测试默认表头：不含可选列「企信收到钱」（缺列 = 不涉及）；
  * 完整表头（与导入模板一致）见 PROJECT_HEADERS_FULL。是否结算由「合同编号」是否有值决定。
  */
 const PROJECT_HEADERS = ['合同编号', '批次', '地市', '项目名称', '合同价', '企信实收', '企信支付下家', '陈沛', '企信利润', '支付下家', '支付陈沛', '备注'];
 const PROJECT_HEADERS_FULL = [
   '合同编号', '批次', '地市', '项目名称', '合同价', '企信实收', '企信支付下家', '陈沛', '企信利润',
-  '上海院已支付', '支付下家', '支付陈沛', '备注'
+  '企信收到钱', '支付下家', '支付陈沛', '备注'
 ];
 /** 导入模板的实际表头：在 PROJECT_HEADERS_FULL 的基础上多了「区域」列（甘肃电信 / 安徽铁通，在「批次」后、「地市」前） */
 const PROJECT_TEMPLATE_HEADERS = [...PROJECT_HEADERS_FULL.slice(0, 2), '区域', ...PROJECT_HEADERS_FULL.slice(2)];
@@ -173,7 +173,7 @@ describe('项目管理（Excel 导入）', () => {
     expect((await ctx.app.inject({ url: '/api/projects' })).json()).toEqual([]);
   });
 
-  describe('是否结算由合同编号决定；「上海院已支付」只对有合同的项目有意义（导入只打标记，不入账）', () => {
+  describe('是否结算由合同编号决定；「企信收到钱」只对有合同的项目有意义（导入只打标记，不入账）', () => {
     const preview = async (rows: unknown[][], headers?: string[]) =>
       (await ctx.app.inject({ method: 'POST', url: importUrl('preview'), ...multipart(await projectXlsx(rows, headers)) })).json() as {
         errors: Array<{ row: number; message: string }>;
@@ -183,7 +183,7 @@ describe('项目管理（Excel 导入）', () => {
     const count = (sql: string) => (ctx.db.prepare(sql).get() as { n: number }).n;
     const F = PROJECT_HEADERS_FULL;
 
-    it('没有合同编号却把「上海院已支付」填「是」：按行报错（行号为 Excel 行号），预览与确认导入一致，整批不入库', async () => {
+    it('没有合同编号却把「企信收到钱」填「是」：按行报错（行号为 Excel 行号），预览与确认导入一致，整批不入库', async () => {
       const rows = [
         ['HT-1', '第1批', '天水', '有合同已支付', 100, 80, 0, 0, 0, '是', '否', '否'], // 第 3 行：合法（有合同）
         ['', '', '天水', '无合同已支付', 100, 80, 0, 0, 0, '是', '否', '否'], // 第 4 行：拒绝
@@ -193,7 +193,7 @@ describe('项目管理（Excel 导入）', () => {
       const pv = await preview(rows, F);
       expect(pv.errors.map((e) => e.row)).toEqual([4]);
       expect(pv.errors[0]!.message).toContain('项目「无合同已支付」没有合同编号');
-      expect(pv.errors[0]!.message).toContain('上海院已支付');
+      expect(pv.errors[0]!.message).toContain('企信收到钱');
 
       const res = await commit(rows, F);
       expect(res.statusCode).toBe(422);
@@ -204,17 +204,17 @@ describe('项目管理（Excel 导入）', () => {
       expect(count('SELECT COUNT(*) AS n FROM batch')).toBe(0);
     });
 
-    it('有合同编号：上海院已支付为否 / 是 / 空白 都允许；是否结算只看合同编号', async () => {
+    it('有合同编号：企信收到钱为否 / 是 / 空白 都允许；是否结算只看合同编号', async () => {
       expect((await preview([
         ['HT-1', '', '天水', '甲', 1, 0, 0, 0, 0, '是', '否', '否'],
         ['HT-2', '', '天水', '乙', 1, 0, 0, 0, 0, '否', '否', '否'],
         ['HT-3', '', '天水', '丙', 1, 0, 0, 0, 0, '', '否', '否']
       ], F)).errors).toEqual([]);
-      // 没有合同编号且上海院已支付不是「是」：同样允许（未结算项目）
+      // 没有合同编号且企信收到钱不是「是」：同样允许（未结算项目）
       expect((await preview([['', '', '天水', '未结算', 1, 0, 0, 0, 0, '否', '否', '否']], F)).errors).toEqual([]);
     });
 
-    it('缺列：没有「合同编号」「上海院已支付」列时，新增项目就是未结算、上海院已支付为否，不会报错', async () => {
+    it('缺列：没有「合同编号」「企信收到钱」列时，新增项目就是未结算、企信收到钱为否，不会报错', async () => {
       expect((await preview([['缺列项目', 100]], ['项目名称', '合同价'])).errors).toEqual([]);
       expect((await preview([['HT-1', '缺列项目', 100]], ['合同编号', '项目名称', '合同价'])).errors).toEqual([]);
     });
@@ -226,20 +226,20 @@ describe('项目管理（Excel 导入）', () => {
         ['', '', '天水', '未结算项目', 100, 80, 0, 0, 0, '否', '否', '否']
       ], F)).statusCode).toBe(201);
 
-      // 只改合同价/备注（没有合同编号、上海院已支付列）：已结算项目沿用原归属 → 允许
+      // 只改合同价/备注（没有合同编号、企信收到钱列）：已结算项目沿用原归属 → 允许
       expect((await preview([['已结算项目', 999, '改备注']], ['项目名称', '合同价', '备注'])).errors).toEqual([]);
-      // 只有「上海院已支付」列、没有合同编号列：未结算项目沿用无合同 → 填「是」被拒绝
-      const onlyPaid = ['项目名称', '合同价', '上海院已支付'];
+      // 只有「企信收到钱」列、没有合同编号列：未结算项目沿用无合同 → 填「是」被拒绝
+      const onlyPaid = ['项目名称', '合同价', '企信收到钱'];
       expect((await preview([['未结算项目', 100, '是']], onlyPaid)).errors.map((e) => e.row)).toEqual([3]);
       // 同时给它填合同编号 → 允许
       expect((await preview([['HT-9', '未结算项目', 100, '是']], ['合同编号', ...onlyPaid])).errors).toEqual([]);
-      // 已结算项目清空合同编号（脱离合同），而库里「上海院已支付」为是、本次又没改 → 拒绝（没有合同却已支付）
+      // 已结算项目清空合同编号（脱离合同），而库里「企信收到钱」为是、本次又没改 → 拒绝（没有合同却已支付）
       expect((await preview([['', '已结算项目', 100]], ['合同编号', '项目名称', '合同价'])).errors.map((e) => e.row)).toEqual([3]);
-      // 清空合同编号的同时把「上海院已支付」改为否 → 允许
-      expect((await preview([['', '已结算项目', 100, '否']], ['合同编号', '项目名称', '合同价', '上海院已支付'])).errors).toEqual([]);
+      // 清空合同编号的同时把「企信收到钱」改为否 → 允许
+      expect((await preview([['', '已结算项目', 100, '否']], ['合同编号', '项目名称', '合同价', '企信收到钱'])).errors).toEqual([]);
     });
 
-    it('上海院已支付已入账（有有效收入流水）时，导入不会覆盖该标记，视为已支付：Excel 写否也不拦；导入不生成流水', async () => {
+    it('企信收到钱已入账（有有效收入流水）时，导入不会覆盖该标记，视为已支付：Excel 写否也不拦；导入不生成流水', async () => {
       const acc = await makeAccount('入账户', 0);
       expect((await commit([['HT-1', '第1批', '天水', '入账项目', 100, 80, 0, 0, 0, '否', '否', '否']], F)).statusCode).toBe(201);
       const p = ((await ctx.app.inject({ url: '/api/projects' })).json() as Array<{ id: string }>)[0]!;
@@ -446,8 +446,8 @@ describe('项目管理（Excel 导入）', () => {
         shPaid: true, paidSubcontractor: false, paidChenPei: false, postingAccountId: acc.id
       };
       expect((await ctx.app.inject({ method: 'PATCH', url: `/api/projects/${id}`, payload: body })).statusCode).toBe(200);
-      // 用「企信实收 = 1、上海院已支付 = 否」的文件去导入
-      await commit(await sheet(['项目名称', '合同价', '企信实收', '上海院已支付'], [['入账项目', 1000, 1, '否']]));
+      // 用「企信实收 = 1、企信收到钱 = 否」的文件去导入
+      await commit(await sheet(['项目名称', '合同价', '企信实收', '企信收到钱'], [['入账项目', 1000, 1, '否']]));
       expect((await list())[0]).toMatchObject({ qxReceived: 80_000, shPaid: true, postedKinds: ['qx_received'] });
     });
 
@@ -515,7 +515,7 @@ describe('项目管理（Excel 导入）', () => {
       expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM contract WHERE contract_no='HT-HACK'").get()).toEqual({ n: 0 });
     });
 
-    it('未结算项目页的编辑不涉及「上海院已支付」：PATCH 省略 shPaid 时保持原值，不入账、不回退，其他字段照常保存', async () => {
+    it('未结算项目页的编辑不涉及「企信收到钱」：PATCH 省略 shPaid 时保持原值，不入账、不回退，其他字段照常保存', async () => {
       // 一个已结算（有合同、导入时标记为已支付）的项目和一个未结算（无合同）的项目
       await ctx.app.inject({
         method: 'POST', url: importUrl('commit'),
@@ -542,7 +542,7 @@ describe('项目管理（Excel 导入）', () => {
 
     it('已入账的企信实收：省略 shPaid 保存不会回退入账；改金额会同步调整流水（余额随之变化），其他字段可改', async () => {
       const acc = await makeAccount('入账户', 0);
-      // 已归入合同的项目才能把「上海院已支付」设为是
+      // 已归入合同的项目才能把「企信收到钱」设为是
       await ctx.app.inject({
         method: 'POST', url: importUrl('commit'),
         ...multipart(await projectXlsx([['HT-1', '', '天水', '项目甲', 100, 0, 0, 0, 0, '否', '否']]))
@@ -560,7 +560,7 @@ describe('项目管理（Excel 导入）', () => {
       expect((await ctx.app.inject({ url: '/api/accounts' })).json().find((x: { id: string }) => x.id === acc.id)).toMatchObject({ balance: 999 });
     });
 
-    it('未归入合同（未结算）的项目不能把「上海院已支付」设为是（409 PROJECT_NOT_IN_CONTRACT），不入账也不改任何字段', async () => {
+    it('未归入合同（未结算）的项目不能把「企信收到钱」设为是（409 PROJECT_NOT_IN_CONTRACT），不入账也不改任何字段', async () => {
       const acc = await makeAccount('入账户', 0);
       await ctx.app.inject({
         method: 'POST', url: importUrl('commit'),
@@ -649,7 +649,7 @@ describe('项目管理（Excel 导入）', () => {
       cpId = ((await post('/api/counterparties', { name: '下家甲' })).json() as { id: string }).id;
       await ctx.app.inject({
         method: 'POST', url: importUrl('commit'),
-        // 已结算项目（有合同编号）才能把「上海院已支付」设为是；导入的标记都是否，没有流水
+        // 已结算项目（有合同编号）才能把「企信收到钱」设为是；导入的标记都是否，没有流水
         ...multipart(await projectXlsx([['HT-1', '', '陇南', '入账项目', 1000, 800, 400, 50, 350, '否', '否']]))
       });
       const list = (await ctx.app.inject({ url: '/api/projects' })).json() as Array<{ id: string }>;
@@ -661,7 +661,7 @@ describe('项目管理（Excel 导入）', () => {
         items: Array<{ id: string; type: string; lines: Array<{ amount: number }>; note: string }>;
       }).items;
 
-    it('否 -> 是：上海院已支付记收入、支付下家/陈沛记支出，金额取对应列，余额随之变化', async () => {
+    it('否 -> 是：企信收到钱记收入、支付下家/陈沛记支出，金额取对应列，余额随之变化', async () => {
       const { acc, id } = await setup();
       const res = await patch(id, full({ shPaid: true, paidSubcontractor: true, paidChenPei: true, postingAccountId: acc }));
       expect(res.statusCode).toBe(200);
@@ -673,7 +673,7 @@ describe('项目管理（Excel 导入）', () => {
       expect(sum('income')).toEqual([80_000]); // 企信实收
       expect(sum('expense')).toEqual([-40_000, -5_000]); // 分包费 + 陈沛，支出为负
       expect(await balance(acc)).toBe(1_000_000 + 80_000 - 40_000 - 5_000);
-      // 入账流水：按字段使用内置分类；往来单位：上海院已支付=上海院、支付陈沛=陈沛（固定，无需选择）、支付下家=所选下家；备注置空
+      // 入账流水：按字段使用内置分类；往来单位：企信收到钱=上海院、支付陈沛=陈沛（固定，无需选择）、支付下家=所选下家；备注置空
       const listed = ((await ctx.app.inject({ url: `/api/transactions?accountId=${acc}&limit=100` })).json() as {
         items: Array<{ type: string; categoryName: string; counterparty: string; counterpartyId: string | null; note: string; lines: Array<{ amount: number }> }>;
       }).items;
@@ -712,7 +712,7 @@ describe('项目管理（Excel 导入）', () => {
       expect(items[0]!.counterpartyId).toBe(cp.id);
     });
 
-    it('只把「上海院已支付」切换为是：收入流水的往来单位固定为内置「上海院」，无需选择', async () => {
+    it('只把「企信收到钱」切换为是：收入流水的往来单位固定为内置「上海院」，无需选择', async () => {
       const { acc, id } = await setup();
       expect((await patch(id, full({ shPaid: true, postingAccountId: acc, postingCounterpartyId: undefined }))).statusCode).toBe(200);
       const items = ((await ctx.app.inject({ url: `/api/transactions?accountId=${acc}&limit=100` })).json() as {
@@ -831,7 +831,7 @@ describe('项目管理（Excel 导入）', () => {
     it('postings 缺项回退到顶层 postingAccountId / postingDate；postings 中的账户优先于顶层；某个字段没有账户 400', async () => {
       const { acc, id } = await setup();
       const acc2 = (await makeAccount('第二账户', 500_000)).id;
-      // 只有支付陈沛在 postings 里指定了账户，上海院已支付回退到顶层账户 / 日期
+      // 只有支付陈沛在 postings 里指定了账户，企信收到钱回退到顶层账户 / 日期
       expect(
         (await patch(id, full({ shPaid: true, paidChenPei: true, postingAccountId: acc, postingDate: '2026-06-01', postings: { paid_chen_pei: { accountId: acc2 } } }))).statusCode
       ).toBe(200);
@@ -1511,7 +1511,7 @@ describe('未结算项目 / 已结算项目（同一张 project 表，按「合�
     ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='project' AND action=?").get(action);
   const names = async (qs: string) => ((await get(`/api/projects${qs}`)) as Array<{ name: string }>).map((p) => p.name).sort();
 
-  it('新建项目：不归属合同（未结算）、上海院已支付 = 否、不入账；文本去空白、金额按整数分原样保存；写审计', async () => {
+  it('新建项目：不归属合同（未结算）、企信收到钱 = 否、不入账；文本去空白、金额按整数分原样保存；写审计', async () => {
     const res = await post('/api/projects', body());
     expect(res.statusCode).toBe(201);
     expect(res.json()).toMatchObject({
@@ -1532,7 +1532,7 @@ describe('未结算项目 / 已结算项目（同一张 project 表，按「合�
     expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 });
   });
 
-  it('新建项目不接收「上海院已支付」：请求里带了也被忽略，固定为否', async () => {
+  it('新建项目不接收「企信收到钱」：请求里带了也被忽略，固定为否', async () => {
     const res = await post('/api/projects', body({ name: '带了也忽略', shPaid: true }));
     expect(res.statusCode).toBe(201);
     expect(res.json()).toMatchObject({ shPaid: false, postedKinds: [] });
@@ -1540,7 +1540,7 @@ describe('未结算项目 / 已结算项目（同一张 project 表，按「合�
   });
 
   it('settled 筛选：已结算 = 有合同，未结算 = 没有合同；不传返回全部', async () => {
-    // 导入：有合同编号 = 已结算，没有 = 未结算（「上海院已支付」只是标记）
+    // 导入：有合同编号 = 已结算，没有 = 未结算（「企信收到钱」只是标记）
     await ctx.app.inject({
       method: 'POST',
       url: '/api/projects/import/commit',
@@ -1565,7 +1565,7 @@ describe('未结算项目 / 已结算项目（同一张 project 表，按「合�
     expect((await ctx.app.inject({ url: '/api/projects?settled=maybe' })).statusCode).toBe(400);
   });
 
-  it('归入合同 = 项目从未结算项目表移到已结算项目表；归入不入账，上海院已支付保持否', async () => {
+  it('归入合同 = 项目从未结算项目表移到已结算项目表；归入不入账，企信收到钱保持否', async () => {
     const a = await mk({ name: '项目甲' });
     await mk({ name: '项目乙' });
     expect(await names('?settled=false')).toEqual(['项目乙', '项目甲'].sort());
@@ -1586,7 +1586,7 @@ describe('未结算项目 / 已结算项目（同一张 project 表，按「合�
     expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM project_posting').get()).toEqual({ n: 0 });
   });
 
-  it('归入合同后，把「上海院已支付」切换为是才按企信实收入账；切回否则回退；之后才能删除项目', async () => {
+  it('归入合同后，把「企信收到钱」切换为是才按企信实收入账；切回否则回退；之后才能删除项目', async () => {
     const a = await mk({ name: '项目甲', qxReceived: 500_000 });
     const acc = await makeAccount('入账户', 100_000);
     const batch = ((await post('/api/batches', { batchNo: 1 })).json() as { id: string }).id;
@@ -1648,7 +1648,7 @@ describe('未结算项目 / 已结算项目（同一张 project 表，按「合�
     expect(count('archive')).toEqual({ n: 1 });
   });
 
-  it('Excel 导入：识别「上海院已支付」列（仅「是」为真，只打标记不入账）；缺列时新增为否、更新保持原值', async () => {
+  it('Excel 导入：识别「企信收到钱」列（仅「是」为真，只打标记不入账）；缺列时新增为否、更新保持原值', async () => {
     const commitRows = async (rows: unknown[][], headers: string[]) =>
       ctx.app.inject({ method: 'POST', url: '/api/projects/import/commit', ...multipart(await projectXlsx(rows, headers)) });
     const full = (no: string, name: string, paid: string) => [no, '', '天水', name, 100, 0, 0, 0, 0, paid, '否', '否', ''];
@@ -1686,7 +1686,7 @@ describe('合同管理', () => {
   const patch = (url: string, body: unknown) => ctx.app.inject({ method: 'PATCH', url, payload: body as object });
   const get = async (url: string) => (await ctx.app.inject({ url })).json();
   const mkBatch = async (batchNo: number) => ((await post('/api/batches', { batchNo })).json() as { id: string }).id;
-  /** 入账账户：只有把项目的「上海院已支付」切换为是时才需要（项目归入合同本身不入账） */
+  /** 入账账户：只有把项目的「企信收到钱」切换为是时才需要（项目归入合同本身不入账） */
   let payAcc: string | undefined;
   beforeEach(() => {
     payAcc = undefined; // 每个测试都是全新的内存库
@@ -1695,7 +1695,7 @@ describe('合同管理', () => {
   /** 新增合同：归入合同不入账，所以不需要入账账户 */
   const mkContract = async (batchId: string, contractNo: string, projects: Array<{ projectId: string; contractPrice: number }>) =>
     post('/api/contracts', { batchId, contractNo, projects });
-  /** 把项目的「上海院已支付」切换为是：按企信实收入账（项目必须已归入合同） */
+  /** 把项目的「企信收到钱」切换为是：按企信实收入账（项目必须已归入合同） */
   const markPaid = async (projectId: string) => {
     const p = await get(`/api/projects/${projectId}`);
     const res = await patch(`/api/projects/${projectId}`, { ...p, shPaid: true, postingAccountId: await payAccount(), postingDate: '2026-03-15' });
@@ -1733,7 +1733,7 @@ describe('合同管理', () => {
     expect(((await get(`/api/contracts?batchId=${batchId}`)) as Array<{ qxReceived: number; qxProfit: number }>)[0]).toMatchObject({ qxReceived: 160_000, qxProfit: 0 });
     expect(res.json().projects.map((p: { name: string }) => p.name).sort()).toEqual(['项目乙', '项目甲']);
 
-    // 项目：归入合同、合同价被设置、批次号 = 合同所属批次；上海院已支付保持否，没有入账记录
+    // 项目：归入合同、合同价被设置、批次号 = 合同所属批次；企信收到钱保持否，没有入账记录
     expect(await get(`/api/projects/${id('项目甲')}`)).toMatchObject({
       contractNo: 'HT-100', batchNo: 7, contractPrice: 100_010, shPaid: false, postedKinds: []
     });
@@ -1813,6 +1813,24 @@ describe('合同管理', () => {
     expect(list.find((p) => p.name === '新列名项目')!.qxSubcontractFee).toBe(6_000);
   });
 
+  it('Excel 导入表头「企信收到钱」；旧表头「上海院已支付」仍可识别（旧文件可继续导入，标记不会被当成缺列丢掉）', async () => {
+    const withContract = (name: string) => ['HT-IMP', '', '天水', name, 100, 80, 60, 0, 0, '是', '否', '否', ''];
+    const legacyHeaders = PROJECT_HEADERS_FULL.map((h) => (h === '企信收到钱' ? '上海院已支付' : h));
+    const r1 = await ctx.app.inject({
+      method: 'POST', url: '/api/projects/import/commit',
+      ...multipart(await projectXlsx([withContract('旧表头项目')], legacyHeaders))
+    });
+    expect(r1.statusCode, r1.body).toBe(201);
+    const r2 = await ctx.app.inject({
+      method: 'POST', url: '/api/projects/import/commit',
+      ...multipart(await projectXlsx([withContract('新表头项目')], PROJECT_HEADERS_FULL))
+    });
+    expect(r2.statusCode, r2.body).toBe(201);
+    const list = (await get('/api/projects')) as Array<{ name: string; shPaid: boolean }>;
+    expect(list.find((p) => p.name === '旧表头项目')!.shPaid).toBe(true);
+    expect(list.find((p) => p.name === '新表头项目')!.shPaid).toBe(true);
+  });
+
   it('列表与详情：可按批次过滤合同；详情包含其下所有项目；不存在返回 404', async () => {
     const id = await importProjects([row('', '项目甲'), row('', '项目乙'), row('', '项目丙')]);
     const b1 = await mkBatch(1);
@@ -1853,7 +1871,7 @@ describe('合同管理', () => {
     const c2 = (await mkContract(b, 'HT-2', [{ projectId: id('项目丙'), contractPrice: 5 }])).json();
     expect(await get(`/api/batches/${b}`)).toMatchObject({ contractCount: 2, projectCount: 3, totalPrice: 1005, qxReceived: 100_100, qxProfit: 40_100 });
 
-    // 已入账（上海院已支付 = 是）的项目不能直接删除：先切回否（回退入账），再删项目，合同才能删除；
+    // 已入账（企信收到钱 = 是）的项目不能直接删除：先切回否（回退入账），再删项目，合同才能删除；
     // 之后两者都不再计入批次汇总
     await markPaid(id('项目丙'));
     expect((await post(`/api/projects/${id('项目丙')}/archive`, {})).json()).toMatchObject({ code: 'PROJECT_HAS_POSTINGS' });
@@ -2137,7 +2155,7 @@ describe('合同管理', () => {
     const id = await importProjects([['', '', '天水', '入账项目', 0, 800, 0, 0, 0, '否', '否']]);
     const b = await mkBatch(1);
     const c = (await mkContract(b, 'HT-1', [{ projectId: id('入账项目'), contractPrice: 1000 }])).json();
-    // 归入合同不入账；在项目里把「上海院已支付」切换为是才入账
+    // 归入合同不入账；在项目里把「企信收到钱」切换为是才入账
     expect(await get(`/api/projects/${id('入账项目')}`)).toMatchObject({ shPaid: false, postedKinds: [] });
     await markPaid(id('入账项目'));
     expect(await get(`/api/projects/${id('入账项目')}`)).toMatchObject({ shPaid: true, postedKinds: ['qx_received'] });

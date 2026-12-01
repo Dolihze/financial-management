@@ -66,7 +66,7 @@ const SELECT_BATCH = `
 
 /** 项目三个流程字段：列名与展示名 */
 const FLOW_FLAGS: Array<{ column: 'sh_paid' | 'paid_subcontractor' | 'paid_chen_pei'; label: string }> = [
-  { column: 'sh_paid', label: '上海院已支付' },
+  { column: 'sh_paid', label: '企信收到钱' },
   { column: 'paid_subcontractor', label: '支付下家' },
   { column: 'paid_chen_pei', label: '支付陈沛' }
 ];
@@ -81,7 +81,7 @@ const MAX_LISTED = 5;
  * - 「删除」= 归档，不物理删除；只有批次下没有任何（未归档）合同时才能删除，避免合同失去归属。
  * - 0 号「未分批」兜底批次：不能改号、不能删除，但可以改备注。
  * - 存档（sealed_at 有值）：手动挑选批次进入存档，存档时再校验一次——批次下每个项目的
- *   「上海院已支付 / 支付下家 / 支付陈沛」都必须为是（安徽铁通不使用后两项，只要求「企信收到钱」= 上海院已支付为是），否则整体拒绝。存档批次整批只读（批次、合同、项目、文件
+ *   「企信收到钱 / 支付下家 / 支付陈沛」都必须为是（安徽铁通不使用后两项，只要求「企信收到钱」为是），否则整体拒绝。存档批次整批只读（批次、合同、项目、文件
  *   都不能再改，见 sealGuard.ts），要改必须先取消存档。空批次（没有项目）可以存档。
  */
 export class BatchService {
@@ -218,7 +218,7 @@ export class BatchService {
 
   /**
    * 批次下还没走完流程的项目。
-   * 甘肃电信：上海院已支付 / 支付下家 / 支付陈沛 任一不为是；
+   * 甘肃电信：企信收到钱 / 支付下家 / 支付陈沛 任一不为是；
    * 安徽铁通：不使用支付下家 / 支付陈沛，只看「企信收到钱」（sh_paid）是否为是。
    */
   private unfinishedOf(batchId: string, area: ProjectArea): Array<{ name: string; contractNo: string; missing: string[] }> {
@@ -271,7 +271,7 @@ export class BatchService {
       }
       if (problems.length > 0) {
         throw new AppError(
-          `不能存档：${problems.join('。')}。甘肃电信需上海院已支付、支付下家、支付陈沛全部为「是」，安徽铁通需企信收到钱为「是」才能存档`,
+          `不能存档：${problems.join('。')}。甘肃电信需企信收到钱、支付下家、支付陈沛全部为「是」，安徽铁通需企信收到钱为「是」才能存档`,
           409,
           'BATCH_NOT_FINISHED'
         );

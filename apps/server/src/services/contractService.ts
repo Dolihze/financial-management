@@ -27,7 +27,7 @@ const CONTRACT_SELECT = `SELECT c.id, c.contract_no, c.batch_id, b.area, b.batch
  * - 新增合同：从尚未归入任何合同（= 未结算）的项目中挑选，并给每个项目设置合同价。
  * - 项目归入合同后：project.contract_id / contract_no / batch_no 一并设置。
  * - 是否结算由项目的合同字段是否有值决定：归入合同 = 变为已结算项目。归入本身不入账；
- *   企信实收的入账在编辑项目里把「上海院已支付」切换为是时才发生（见 ProjectService）。
+ *   企信实收的入账在编辑项目里把「企信收到钱」切换为是时才发生（见 ProjectService）。
  * - 删除合同：不物理删除，归档合同，并清空其下项目的合同归属与批次号（项目回到未结算）。
  */
 export class ContractService {

@@ -1,4 +1,4 @@
-﻿/** 前后端共享的领域类型。金额字段一律为「整数分」。 */
+/** 前后端共享的领域类型。金额字段一律为「整数分」。 */
 
 /** 允许新建/选择的账户类型 */
 export const ACCOUNT_TYPES = ['bank', 'alipay', 'wechat'] as const;
@@ -194,7 +194,7 @@ export interface Counterparty {
  * 项目：通过 Excel 导入或「未结算项目」里新建，项目名称唯一（导入时的匹配键），合同编号可重复。金额字段一律为「整数分」。
  * 项目只有一张表，是否结算由「合同」字段（contractId）是否有值区分：
  * - 未结算项目表 = 没有归入合同的项目；已结算项目表（批次 → 合同 → 项目进度）= 已归入合同的项目；
- * - 项目归入合同不入账；企信实收的入账在编辑项目里把「上海院已支付」切换为是时才发生。
+ * - 项目归入合同不入账；企信实收的入账在编辑项目里把「企信收到钱」切换为是时才发生。
  */
 export interface Project {
   id: string;
@@ -223,7 +223,7 @@ export interface Project {
   /** 企信利润（分） */
   qxProfit: number;
   /**
-   * 上海院已支付。由否切到是时记一笔收入（金额取企信实收）；是切回否则删除该笔流水。
+   * 企信收到钱。由否切到是时记一笔收入（金额取企信实收）；是切回否则删除该笔流水。
    */
   shPaid: boolean;
   /** 支付下家 */
@@ -256,7 +256,7 @@ export interface Region {
   usageCount?: number;
 }
 
-/** 项目三个会入账的「是/否」字段（qx_received 对应「上海院已支付」，收入，金额取企信实收），对应的记账方向与金额列 */
+/** 项目三个会入账的「是/否」字段（qx_received 对应「企信收到钱」，收入，金额取企信实收），对应的记账方向与金额列 */
 export const PROJECT_POSTING_KINDS = ['qx_received', 'paid_subcontractor', 'paid_chen_pei'] as const;
 export type ProjectPostingKind = (typeof PROJECT_POSTING_KINDS)[number];
 
@@ -280,7 +280,7 @@ export interface UpdateProjectInput {
   chenPei: number;
   qxProfit: number;
   /**
-   * 上海院已支付：省略时保持原值，且不触发入账/回退。
+   * 企信收到钱：省略时保持原值，且不触发入账/回退。
    * 否→是记一笔收入（金额取企信实收，需 postingAccountId）；是→否删除该笔流水。只有已归入合同的项目才能设为是。
    */
   shPaid?: boolean;
@@ -296,7 +296,7 @@ export interface UpdateProjectInput {
   postingAccountId?: string;
   /**
    * 「支付下家」从否切到是时必填：入账流水的往来单位（收款的下家）。
-   * 上海院已支付 / 支付陈沛固定使用内置往来单位「上海院」/「陈沛」，不需要传。
+   * 企信收到钱 / 支付陈沛固定使用内置往来单位「上海院」/「陈沛」，不需要传。
    */
   postingCounterpartyId?: string;
   /** 入账日期 YYYY-MM-DD（流水的业务发生日期）；同一次保存里多笔入账的默认值，省略时用服务器当天 */
@@ -393,7 +393,7 @@ export interface Batch extends BatchTotals {
 
 /**
  * 存档批次请求：手动挑选若干批次一起存档。存档时再校验一次：批次下所有项目的
- * 「上海院已支付 / 支付下家 / 支付陈沛」必须全部为是（安徽铁通批次只要求「上海院已支付」为是），任一批次不满足则整体拒绝、都不存档。
+ * 「企信收到钱 / 支付下家 / 支付陈沛」必须全部为是（安徽铁通批次只要求「企信收到钱」为是），任一批次不满足则整体拒绝、都不存档。
  */
 export interface SealBatchesInput {
   batchIds: string[];
@@ -410,7 +410,7 @@ export interface BatchInput {
 
 /**
  * 新建项目（项目管理 → 未结算项目 →「新建项目」）：金额为整数分。
- * 项目只有一张表：新建的项目不归属合同（contractId 为空），因此出现在未结算项目表里；上海院已支付固定为否。
+ * 项目只有一张表：新建的项目不归属合同（contractId 为空），因此出现在未结算项目表里；企信收到钱固定为否。
  */
 export interface CreateProjectInput {
   /** 区域；省略时为默认值（甘肃电信） */
@@ -468,7 +468,7 @@ export interface ContractProjectInput {
 
 /**
  * 新增合同：归属某个批次；从未结算项目里挑选项目，并给每个项目设置合同价；合同总价由此求和得到。
- * 项目归入合同 = 变为已结算项目，但不入账；入账在编辑项目里把「上海院已支付」切换为是时发生。
+ * 项目归入合同 = 变为已结算项目，但不入账；入账在编辑项目里把「企信收到钱」切换为是时发生。
  */
 export interface CreateContractInput {
   /** 所属批次 id（必填） */
@@ -506,7 +506,7 @@ export const PROJECT_IMPORT_HEADERS = [
   '企信支付下家',
   '陈沛',
   '企信利润',
-  '上海院已支付',
+  '企信收到钱',
   '支付下家',
   '支付陈沛',
   '备注'
@@ -521,11 +521,13 @@ export const PROJECT_IMPORT_REQUIRED_HEADERS = ['项目名称', '合同价'] as 
 /**
  * 旧版 Excel 的列名：导入时仍然认旧表头，避免用户手里的旧文件无法导入（该列被当成缺列会静默忽略）。
  * - 「企信支付下家」旧称「企信支付下家分包费」。
+ * - 「企信收到钱」旧称「上海院已支付」。
  * 注意：「地市」旧称「区域」，但「区域」现已是新字段（甘肃电信 / 安徽铁通），不能再作为「地市」的旧表头，
  * 否则旧 Excel 里写着「陇南」之类的「区域」列会被误读；旧文件请把该列表头改为「地市」。
  */
 export const PROJECT_IMPORT_LEGACY_HEADERS: Record<string, string> = {
-  企信支付下家: '企信支付下家分包费'
+  企信支付下家: '企信支付下家分包费',
+  企信收到钱: '上海院已支付'
 };
 
 export interface ProjectImportPreview {

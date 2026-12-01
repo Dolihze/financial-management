@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-docker/
 target/
 *.log
 .env

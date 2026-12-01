@@ -11,37 +11,19 @@
  *
  * 用法：npm run bundle -w @fm/server
  */
-import { build } from 'esbuild';
 import { execSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { bundleServer, repoRoot } from './bundleServer.mjs';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const serverRoot = resolve(here, '..');
-const repoRoot = resolve(serverRoot, '../..');
 const tauriDir = join(repoRoot, 'apps/desktop/src-tauri');
 const outDir = join(tauriDir, 'server-dist');
 const binDir = join(tauriDir, 'binaries');
 
-rmSync(outDir, { recursive: true, force: true });
-mkdirSync(outDir, { recursive: true });
 mkdirSync(binDir, { recursive: true });
 
-// 1) esbuild 打包业务代码。pg 是纯 JS 实现；可选的 pg-native 绑定不使用，标为 external 避免打包报错。
-//    embedded-postgres 只在开发 / 测试里通过动态 import 使用（src/db/embedded.ts），生产入口 main.ts 不会引用到它。
-await build({
-  entryPoints: [join(serverRoot, 'src/main.ts')],
-  outfile: join(outDir, 'server.cjs'),
-  bundle: true,
-  platform: 'node',
-  format: 'cjs',
-  target: 'node22',
-  external: ['pg-native', 'embedded-postgres'],
-  sourcemap: false,
-  minify: false,
-  logLevel: 'info'
-});
+// 1) esbuild 打包业务代码（公共逻辑见 bundleServer.mjs，容器镜像打包也复用它）
+await bundleServer(outDir);
 
 // 2) 便携 Node 运行时作为 sidecar，命名需带 target triple（Tauri 约定）
 const triple = execSync('rustc --print host-tuple').toString().trim();

@@ -1,0 +1,51 @@
+# 示例编排：后端容器 + 托管 PostgreSQL（云 RDS）+ 阿里云 OSS。
+#
+#   cp .env.example .env     # 填写 DATABASE_URL / FM_JWT_SECRET / FM_OSS_* 等
+#   docker compose up -d --build
+#
+# 本地联调（不连云）：用 local profile 额外起 PostgreSQL 与 MinIO（S3 兼容），.env 里按下方注释填写：
+#   DATABASE_URL=postgres://fm:fm_local_password@postgres:5432/fm
+#   FM_OSS_BUCKET=fm-local  FM_OSS_REGION=us-east-1  FM_OSS_ENDPOINT=http://minio:9000
+#   FM_OSS_ACCESS_KEY_ID=minioadmin  FM_OSS_ACCESS_KEY_SECRET=minioadmin  FM_OSS_FORCE_PATH_STYLE=1
+#   docker compose --profile local up -d --build
+#   首次需在 MinIO 控制台（http://127.0.0.1:9001，minioadmin/minioadmin）创建桶 fm-local
+#
+# HTTPS：本期不含反向代理。上线前必须在前面放 HTTPS 反向代理（Nginx / Caddy / 云负载均衡）并设 FM_COOKIE_SECURE=1，
+# 见改造计划第五期；在此之前不要把 17890 端口直接暴露到公网。
+services:
+  server:
+    build: .
+    image: fm-server:latest
+    env_file: .env
+    environment:
+      FM_HOST: 0.0.0.0
+    ports:
+      # 默认只绑定本机回环地址，由同机反向代理转发；确需对外时再改，并先完成第五期加固
+      - "127.0.0.1:17890:17890"
+    restart: unless-stopped
+
+  postgres:
+    profiles: ["local"]
+    image: postgres:17
+    environment:
+      POSTGRES_USER: fm
+      POSTGRES_PASSWORD: fm_local_password
+      POSTGRES_DB: fm
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  minio:
+    profiles: ["local"]
+    image: minio/minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - miniodata:/data
+
+volumes:
+  pgdata:
+  miniodata:

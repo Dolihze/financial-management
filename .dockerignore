@@ -1,0 +1,12 @@
+.git
+**/node_modules
+**/dist
+**/dist-docker
+**/target
+apps/desktop
+!apps/desktop/package.json
+**/*.log
+.env
+.env.*
+!.env.example
+data

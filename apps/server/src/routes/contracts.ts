@@ -44,7 +44,7 @@ export function registerContractRoutes(app: FastifyInstance, { contracts }: Serv
 
   /** 新增合同：归属某个批次，从未结算项目里挑选并设置合同价 */
   app.post('/api/contracts', async (req, reply) => {
-    const created = contracts.create(createSchema.parse(req.body));
+    const created = await contracts.create(createSchema.parse(req.body));
     return reply.status(201).send(created);
   });
 

@@ -105,7 +105,7 @@ export function registerProjectRoutes(app: FastifyInstance, { projects }: Servic
   });
 
   /** 新建项目（未结算项目表的「新建项目」） */
-  app.post('/api/projects', async (req, reply) => reply.status(201).send(projects.create(createSchema.parse(req.body))));
+  app.post('/api/projects', async (req, reply) => reply.status(201).send(await projects.create(createSchema.parse(req.body))));
 
   // 注意：固定路径必须先于 /api/projects/:id 注册
   /** 已有的地市列表（去重），供地市下拉选择 */

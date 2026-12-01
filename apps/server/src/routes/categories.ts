@@ -13,7 +13,7 @@ const updateSchema = z.object({ name: z.string().trim().min(1).max(30) });
 export function registerCategoryRoutes(app: FastifyInstance, { categories }: Services): void {
   app.get('/api/categories', async () => categories.list());
   app.post('/api/categories', async (req, reply) =>
-    reply.status(201).send(categories.create(createSchema.parse(req.body)))
+    reply.status(201).send(await categories.create(createSchema.parse(req.body)))
   );
   app.patch('/api/categories/:id', async (req) =>
     categories.update((req.params as { id: string }).id, updateSchema.parse(req.body))

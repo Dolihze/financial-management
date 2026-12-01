@@ -1,27 +1,26 @@
-import { randomUUID } from 'node:crypto';
-import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, extname, join } from 'node:path';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 
 export interface AppConfig {
   host: string;
   port: number;
-  /** SQLite 数据库文件路径，":memory:" 用于测试 */
-  dbPath: string;
-  /** 设备 ID，后期多端同步时用于标记数据来源 */
+  /**
+   * PostgreSQL 连接串（postgres://用户:密码@主机:端口/库名）。
+   * 生产环境必须通过环境变量 DATABASE_URL 提供；开发环境由 `npm run dev` 自动拉起本地嵌入式 PG 并注入。
+   */
+  databaseUrl: string;
+  /** 设备 ID：审计日志里标记数据来源（多用户登录上线后由登录用户取代） */
   deviceId: string;
   /**
-   * 流水附件（图片/文件）的存放目录。缺省时由 defaultAttachmentsDir(dbPath) 推导：
-   * 与数据库文件同目录、以库文件名命名（finance.db -> finance.attachments），演示库与真实库互不混用。
-   * 数据库是 ":memory:"（测试）时用系统临时目录下的独立子目录（首次上传时才创建）。
+   * 流水附件（图片/文件）的存放目录。缺省时用 defaultAttachmentsDir() 推导。
+   * 注意：这是本机文件系统目录，多实例部署前需要换成对象存储（见改造计划第三期）。
    */
   attachmentsDir?: string;
 }
 
-/** 附件目录的默认位置（见 AppConfig.attachmentsDir） */
-export function defaultAttachmentsDir(dbPath: string): string {
-  // 内存库（测试）：每个进程用同一个临时根目录下按需创建的子目录，不在这里立刻建目录
-  if (dbPath === ':memory:') return join(tmpdir(), 'fm-attachments', randomUUID());
-  return join(dirname(dbPath), `${basename(dbPath, extname(dbPath))}.attachments`);
+/** 附件目录的默认位置：数据目录下的 attachments（开发库）或 attachments-demo（演示库）；可用 FM_ATTACHMENTS_DIR 覆盖 */
+export function defaultAttachmentsDir(): string {
+  return process.env.FM_ATTACHMENTS_DIR ?? join(defaultDataDir(), 'attachments');
 }
 
 /**
@@ -30,18 +29,33 @@ export function defaultAttachmentsDir(dbPath: string): string {
  */
 export const DEFAULT_PORT = 17890;
 
-function defaultDataDir(): string {
+/** 开发用嵌入式 PostgreSQL 的固定端口（只监听 127.0.0.1）。根目录 scripts/dev-*.mjs 里有同样的值，修改时需同步 */
+export const DEV_PG_PORT = 54329;
+
+/** 开发用嵌入式 PostgreSQL 里的两个数据库：真实开发库与演示库，互不影响 */
+export const DEV_DB_NAME = 'financial_management';
+export const DEMO_DB_NAME = 'financial_management_demo';
+export const DEV_PG_USER = 'postgres';
+export const DEV_PG_PASSWORD = 'fm_dev_password';
+
+export function defaultDataDir(): string {
   const base = process.env.APPDATA ?? join(homedir(), '.config');
-  return join(base, 'financial-management');
+  return join(process.env.FM_DATA_DIR ?? join(base, 'financial-management'));
 }
 
-/**
- * 演示库路径：与真实库放在同一数据目录，但文件名不同。
- * 只取决于数据目录，不受 FM_DB_PATH 影响（FM_DB_PATH 可能已被指向演示库本身）。
- * 根目录 scripts/dev-demo.mjs 里有同样的规则，修改时需同步。
- */
-export function getDemoDbPath(): string {
-  return join(process.env.FM_DATA_DIR ?? defaultDataDir(), 'demo.db');
+/** 开发用嵌入式 PostgreSQL 的数据目录 */
+export function devPgDataDir(): string {
+  return join(defaultDataDir(), 'pgdata');
+}
+
+/** 开发用嵌入式 PostgreSQL 里某个数据库的连接串 */
+export function devDatabaseUrl(database: string = DEV_DB_NAME): string {
+  return `postgres://${DEV_PG_USER}:${DEV_PG_PASSWORD}@127.0.0.1:${DEV_PG_PORT}/${database}`;
+}
+
+/** 演示库的连接串（开发用嵌入式 PG 里的 financial_management_demo） */
+export function getDemoDatabaseUrl(): string {
+  return devDatabaseUrl(DEMO_DB_NAME);
 }
 
 /** 解析端口：未设置时用默认值；非法值直接报错，避免带着 NaN 去监听 */
@@ -54,14 +68,25 @@ export function parsePort(raw: string | undefined): number {
   return port;
 }
 
+/** 解析数据库连接串：必须是 postgres:// 或 postgresql://，否则直接报错（不要带着错误配置去连库） */
+export function parseDatabaseUrl(raw: string | undefined): string {
+  if (raw === undefined || raw.trim() === '') {
+    throw new Error('未配置数据库：请设置环境变量 DATABASE_URL（例如 postgres://用户:密码@主机:5432/库名）。开发环境请用 npm run dev 启动。');
+  }
+  const url = raw.trim();
+  if (!/^postgres(ql)?:\/\//i.test(url)) {
+    throw new Error('DATABASE_URL 必须以 postgres:// 或 postgresql:// 开头');
+  }
+  return url;
+}
+
 export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
-  const dataDir = process.env.FM_DATA_DIR ?? defaultDataDir();
   return {
-    // 仅监听本机回环地址，避免局域网内被访问
+    // 开发默认只监听本机回环地址；上线部署（容器 / 云服务器）通过 FM_HOST=0.0.0.0 对外监听，并置于 HTTPS 反向代理之后
     host: process.env.FM_HOST ?? '127.0.0.1',
     port: parsePort(process.env.FM_PORT),
-    dbPath: process.env.FM_DB_PATH ?? join(dataDir, 'finance.db'),
-    deviceId: process.env.FM_DEVICE_ID ?? 'desktop-local',
+    databaseUrl: overrides.databaseUrl ?? parseDatabaseUrl(process.env.DATABASE_URL),
+    deviceId: process.env.FM_DEVICE_ID ?? 'server',
     ...overrides
   };
 }

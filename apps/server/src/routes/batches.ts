@@ -44,7 +44,7 @@ export function registerBatchRoutes(app: FastifyInstance, { batches }: Services)
 
   app.get('/api/batches/:id', async (req) => batches.get((req.params as { id: string }).id));
 
-  app.post('/api/batches', async (req, reply) => reply.status(201).send(batches.create(bodySchema.parse(req.body))));
+  app.post('/api/batches', async (req, reply) => reply.status(201).send(await batches.create(bodySchema.parse(req.body))));
 
   app.patch('/api/batches/:id', async (req) => batches.update((req.params as { id: string }).id, bodySchema.parse(req.body)));
 

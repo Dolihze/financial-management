@@ -48,9 +48,17 @@ export interface BuiltApp {
   services: Services;
 }
 
-export async function buildApp(config: AppConfig, opts: { logger?: boolean } = {}): Promise<BuiltApp> {
-  const db = openDatabase(config.dbPath);
-  const attachmentsDir = config.attachmentsDir ?? defaultAttachmentsDir(config.dbPath);
+export async function buildApp(
+  config: AppConfig,
+  opts: {
+    logger?: boolean;
+    /** 测试用：直接传入已经建好（并迁移完）的 Db，buildApp 不再自己连库，关闭时也不负责关它 */
+    db?: Db;
+  } = {}
+): Promise<BuiltApp> {
+  const ownsDb = !opts.db;
+  const db = opts.db ?? (await openDatabase(config.databaseUrl));
+  const attachmentsDir = config.attachmentsDir ?? defaultAttachmentsDir();
   const services: Services = {
     accounts: new AccountService(db, config.deviceId),
     attachments: new AttachmentService(db, config.deviceId, attachmentsDir),
@@ -64,7 +72,7 @@ export async function buildApp(config: AppConfig, opts: { logger?: boolean } = {
     projects: new ProjectService(db, config.deviceId, attachmentsDir),
     regions: new RegionService(db, config.deviceId)
   };
-  services.categories.seedDefaults();
+  await services.categories.seedDefaults();
 
   const app = Fastify({ logger: opts.logger ?? false });
 
@@ -103,7 +111,7 @@ export async function buildApp(config: AppConfig, opts: { logger?: boolean } = {
   registerRegionRoutes(app, services);
 
   app.addHook('onClose', async () => {
-    db.close();
+    if (ownsDb) await db.close();
   });
 
   return { app, db, services };

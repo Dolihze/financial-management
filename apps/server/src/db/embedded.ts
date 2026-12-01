@@ -9,6 +9,8 @@ import { join } from 'node:path';
 export interface EmbeddedPg {
   /** 指向实例里默认库的连接串 */
   url: string;
+  /** 在实例里确保存在某个数据库（已存在则什么都不做），返回它的连接串 */
+  ensureDatabase(name: string): Promise<string>;
   /** 停止实例；临时实例（没有指定数据目录）同时删除其数据目录 */
   stop(): Promise<void>;
 }
@@ -18,15 +20,18 @@ export interface StartEmbeddedOptions {
   port: number;
   /** 数据目录；缺省时使用一个临时目录，停止后删除 */
   dataDir?: string;
+  /** 默认库的名字 */
+  database?: string;
+  user?: string;
+  password?: string;
   /** 是否输出 PG 自身日志（默认关闭） */
   verbose?: boolean;
 }
 
-const USER = 'postgres';
-const PASSWORD = 'fm_dev_password';
-const DATABASE = 'financial_management';
-
 export async function startEmbeddedPg(opts: StartEmbeddedOptions): Promise<EmbeddedPg> {
+  const user = opts.user ?? 'postgres';
+  const password = opts.password ?? 'fm_dev_password';
+  const database = opts.database ?? 'financial_management';
   // 动态导入：这是 devDependency，打包进生产产物时不应被引入
   const { default: EmbeddedPostgres } = await import('embedded-postgres');
   const temporary = !opts.dataDir;
@@ -36,8 +41,8 @@ export async function startEmbeddedPg(opts: StartEmbeddedOptions): Promise<Embed
 
   const server = new EmbeddedPostgres({
     databaseDir: dataDir,
-    user: USER,
-    password: PASSWORD,
+    user,
+    password,
     port: opts.port,
     persistent: !temporary,
     onLog: opts.verbose ? (m) => console.log(String(m).trim()) : () => {},
@@ -45,10 +50,22 @@ export async function startEmbeddedPg(opts: StartEmbeddedOptions): Promise<Embed
   });
   if (!initialized) await server.initialise();
   await server.start();
-  if (!initialized) await server.createDatabase(DATABASE);
+
+  const urlOf = (db: string) => `postgres://${user}:${password}@127.0.0.1:${opts.port}/${db}`;
+  const ensureDatabase = async (name: string): Promise<string> => {
+    // createDatabase 在库已存在时会报错：忽略「已存在」，其他错误照常抛出
+    try {
+      await server.createDatabase(name);
+    } catch (e) {
+      if (!/already exists/i.test(e instanceof Error ? e.message : String(e))) throw e;
+    }
+    return urlOf(name);
+  };
+  await ensureDatabase(database);
 
   return {
-    url: `postgres://${USER}:${PASSWORD}@127.0.0.1:${opts.port}/${DATABASE}`,
+    url: urlOf(database),
+    ensureDatabase,
     async stop() {
       await server.stop();
       if (temporary) rmSync(dataDir, { recursive: true, force: true });

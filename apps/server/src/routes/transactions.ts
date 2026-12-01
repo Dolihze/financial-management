@@ -44,7 +44,7 @@ export function registerTransactionRoutes(app: FastifyInstance, { transactions }
   app.get('/api/transactions/:id', async (req) => transactions.get((req.params as { id: string }).id));
 
   app.post('/api/transactions', async (req, reply) =>
-    reply.status(201).send(transactions.create(createSchema.parse(req.body)))
+    reply.status(201).send(await transactions.create(createSchema.parse(req.body)))
   );
 
   // 编辑：全部字段整体提交（与新增同一套校验）；附件的增删走附件接口
@@ -54,7 +54,7 @@ export function registerTransactionRoutes(app: FastifyInstance, { transactions }
 
   // 删除：物理删除（分录、附件一并删除），写审计
   app.delete('/api/transactions/:id', async (req) => {
-    transactions.remove((req.params as { id: string }).id);
+    await transactions.remove((req.params as { id: string }).id);
     return { ok: true };
   });
 }

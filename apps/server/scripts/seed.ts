@@ -1,13 +1,13 @@
 /**
  * 生成演示用假数据。
  *
- * 用法（在仓库根目录）：
- *   npm run seed -w @fm/server                 # 写入演示库 demo.db（已存在则报错，不覆盖）
- *   npm run seed -w @fm/server -- --reset      # 删除旧的 demo.db 后重新生成
+ * 用法（在仓库根目录；需要开发用本地 PG 已在运行——`npm run dev:demo` 会自动启动它）：
+ *   npm run seed -w @fm/server                 # 写入演示库 financial_management_demo（库里已有数据则报错，不覆盖）
+ *   npm run seed -w @fm/server -- --reset      # 清空演示库后重新生成
  *   npm run seed -w @fm/server -- --count=3000 --months=24 --seed=7
  *   默认：50 条流水（含固定月度支出）、时间跨度 3 个月
  *
- * 预览演示库（会在 demo.db 不存在时自动调用本脚本）：
+ * 预览演示库（会在演示库为空时自动调用本脚本）：
  *   npm run dev:demo
  *
  * 设计要点：
@@ -15,12 +15,12 @@
  *   有审计日志，余额由流水推导。
  * - 固定随机种子：同样参数每次生成完全相同的数据，便于复现问题。
  * - 金额一律整数分，不使用浮点做金额运算。
- * - 安全：拒绝写入默认的真实数据库（finance.db），只允许写 demo 库或显式指定的库。
+ * - 安全：拒绝写入真实开发库（financial_management），只允许写演示库或名字含 demo / test 的库；
+ *   生产库（任何非 127.0.0.1 的主机）一律拒绝。
  */
-import { existsSync, rmSync } from 'node:fs';
-import { basename } from 'node:path';
+import pg from 'pg';
 import type { ActiveAccountType, CreateTransactionInput } from '@fm/shared';
-import { getDemoDbPath } from '../src/config';
+import { getDemoDatabaseUrl } from '../src/config';
 import { openDatabase } from '../src/db/database';
 import { AccountService } from '../src/services/accountService';
 import { CategoryService } from '../src/services/categoryService';
@@ -33,6 +33,8 @@ import { TransactionService } from '../src/services/transactionService';
 // ---------------------------------------------------------------------------
 interface Options {
   reset: boolean;
+  /** 演示库里已有数据就什么都不做并正常退出（dev:demo 用：首次造数据，之后直接用） */
+  ifEmpty: boolean;
   count: number;
   months: number;
   seed: number;
@@ -52,10 +54,11 @@ function parseArgs(argv: string[]): Options {
   };
   return {
     reset: Boolean(flag('reset')),
+    ifEmpty: Boolean(flag('if-empty')),
     count: num('count', 50),
     months: num('months', 3),
     seed: num('seed', 20260101),
-    db: value('db', getDemoDbPath())
+    db: value('db', getDemoDatabaseUrl())
   };
 }
 
@@ -189,42 +192,59 @@ function yuanToCents(r: ReturnType<typeof makeRng>, min: number, max: number): n
 async function main() {
   const opt = parseArgs(process.argv.slice(2));
 
-  // 安全：绝不写默认的真实库
-  if (basename(opt.db).toLowerCase() === 'finance.db') {
-    throw new Error('拒绝写入 finance.db（真实数据库）。请使用默认的 demo.db，或用 --db 指定其他文件。');
+  // 安全：只允许写本机的、名字带 demo / test 的库；绝不碰真实开发库，更不能碰远程（生产）库
+  const target = new URL(opt.db);
+  const dbName = target.pathname.replace(/^\//, '');
+  if (!['127.0.0.1', 'localhost', '::1'].includes(target.hostname)) {
+    throw new Error(`拒绝写入远程数据库（${target.hostname}）。演示数据只能写入本机的演示库。`);
   }
-  if (existsSync(opt.db)) {
-    if (!opt.reset) throw new Error(`${opt.db} 已存在。加 --reset 删除后重新生成。`);
-    for (const suffix of ['', '-wal', '-shm']) rmSync(opt.db + suffix, { force: true });
+  if (!/demo|test/i.test(dbName)) {
+    throw new Error(`拒绝写入数据库「${dbName}」：名称里没有 demo / test，可能是真实数据库。请使用默认的演示库，或用 --db 指定名称含 demo 的库。`);
+  }
+
+  // 演示库不存在时先创建（库本身，不是表）；--reset 时清空整个 schema 后重建
+  await ensureDatabaseExists(opt.db);
+  const admin = new pg.Client({ connectionString: opt.db });
+  await admin.connect();
+  try {
+    const hasData = (await admin.query("SELECT to_regclass('public.account') AS t")).rows[0].t !== null;
+    if (hasData) {
+      if (opt.ifEmpty && !opt.reset) {
+        console.log(`演示库「${dbName}」里已有数据，直接使用（加 --reset 可清空重新生成）。`);
+        return;
+      }
+      if (!opt.reset) throw new Error(`演示库「${dbName}」里已有数据。加 --reset 清空后重新生成。`);
+      await admin.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
+    }
+  } finally {
+    await admin.end();
   }
 
   const deviceId = 'seed';
-  const db = openDatabase(opt.db);
+  const db = await openDatabase(opt.db);
   const accounts = new AccountService(db, deviceId);
   const categories = new CategoryService(db, deviceId);
   const counterparties = new CounterpartyService(db, deviceId);
   const txs = new TransactionService(db, deviceId);
 
-  categories.seedDefaults();
+  await categories.seedDefaults();
   // 默认只有「其他收入」；演示库额外新增几个用户自定义收入分类
-  for (const name of ['主营业务收入', '其他业务收入', '利息收入']) categories.create({ name, kind: 'income' });
+  for (const name of ['主营业务收入', '其他业务收入', '利息收入']) await categories.create({ name, kind: 'income' });
 
   const r = makeRng(opt.seed);
 
   // 1) 账户
   const accId = new Map<string, string>();
   for (const a of ACCOUNTS) {
-    accId.set(a.name, accounts.create({ name: a.name, type: a.type, openingBalance: a.opening, bankName: a.bankName, accountNo: a.accountNo, note: a.note }).id);
+    accId.set(a.name, (await accounts.create({ name: a.name, type: a.type, openingBalance: a.opening, bankName: a.bankName, accountNo: a.accountNo, note: a.note })).id);
   }
-  const catId = new Map(categories.list().map((c) => [`${c.kind}:${c.name}`, c.id] as const));
+  const catId = new Map((await categories.list()).map((c) => [`${c.kind}:${c.name}`, c.id] as const));
   const A = (name: string) => accId.get(name)!;
-  // 往来单位按名称取，不存在则经服务层创建（保证有审计日志）
+  // 往来单位：规划流水时只记「名称」（同步，保持随机序列不变），入库前统一把名称解析成 id（不存在则经服务层创建，保证有审计日志）。
+  // 内置往来单位（迁移已写入）直接复用。
   const cpIds = new Map<string, string>();
-  const CP = (name: string) => {
-    let id = cpIds.get(name);
-    if (!id) cpIds.set(name, (id = counterparties.create({ name }).id));
-    return id;
-  };
+  for (const c of await counterparties.list()) cpIds.set(c.name, c.id);
+  const CP = (name: string): string => name; // 规划阶段：counterpartyId 暂存往来单位「名称」，入库前替换成真实 id
 
   // 2) 流水：开始日期 = 今天往前 months 个月
   const today = new Date();
@@ -314,18 +334,24 @@ async function main() {
     running.set(name, (running.get(name) ?? 0) + delta);
   }
 
-  // 3) 入库（整批一个事务，速度快且要么全成功）
-  db.transaction(() => {
-    for (const p of ensured) txs.insertWithinTx(p);
-  })();
+  // 3) 往来单位名称 -> id：不存在的经服务层创建（有审计日志）
+  for (const name of new Set(ensured.map((p) => p.counterpartyId).filter((n): n is string => Boolean(n)))) {
+    if (!cpIds.has(name)) cpIds.set(name, (await counterparties.create({ name })).id);
+  }
+  for (const p of ensured) if (p.counterpartyId) p.counterpartyId = cpIds.get(p.counterpartyId)!;
 
-  // 4) 归档一个零余额的旧账户，演示"归档"（不影响总览）
-  const old = accounts.create({ name: '原中国银行账户（已销户）', type: 'bank', bankName: '中国银行杭州分行', accountNo: '368900000099001122', openingBalance: 0, note: '2024 年销户' });
-  accounts.archive(old.id);
+  // 4) 入库（整批一个事务，速度快且要么全成功）
+  await db.transaction(async (tx) => {
+    for (const p of ensured) await txs.insertWithinTx(tx, p);
+  });
+
+  // 5) 归档一个零余额的旧账户，演示"归档"（不影响总览）
+  const old = await accounts.create({ name: '原中国银行账户（已销户）', type: 'bank', bankName: '中国银行杭州分行', accountNo: '368900000099001122', openingBalance: 0, note: '2024 年销户' });
+  await accounts.archive(old.id);
 
   // 汇总
-  const list = accounts.list();
-  const all = txs.list({ limit: 1 });
+  const list = await accounts.list();
+  const all = await txs.list({ limit: 1 });
   console.log(`\n演示库: ${opt.db}`);
   console.log(`种子=${opt.seed}  时间跨度=${opt.months} 个月  流水=${all.total} 笔\n`);
   console.log('账户余额：');
@@ -335,9 +361,28 @@ async function main() {
   const negative = list.filter((a) => a.balance < 0);
   if (negative.length) console.log(`\n提示：${negative.map((a) => a.name).join('、')} 余额为负，可换 --seed 重新生成`);
   console.log('\n预览：');
-  console.log(`  $env:FM_DB_PATH="${opt.db}"; npm run dev`);
+  console.log('  npm run dev:demo');
 
-  db.close();
+  await db.close();
+}
+
+/** 目标库（不是表）不存在时创建它：连到同一实例的 postgres 维护库去 CREATE DATABASE */
+async function ensureDatabaseExists(url: string): Promise<void> {
+  const u = new URL(url);
+  const dbName = u.pathname.replace(/^\//, '');
+  u.pathname = '/postgres';
+  const client = new pg.Client({ connectionString: u.toString() });
+  await client.connect();
+  try {
+    const exists = await client.query('SELECT 1 FROM pg_database WHERE datname = $1', [dbName]);
+    // 库名已通过上面的 demo/test 名称校验，且 CREATE DATABASE 不支持参数化，这里只允许安全字符
+    if (exists.rowCount === 0) {
+      if (!/^[A-Za-z0-9_]+$/.test(dbName)) throw new Error(`数据库名「${dbName}」含有不允许的字符`);
+      await client.query(`CREATE DATABASE ${dbName}`);
+    }
+  } finally {
+    await client.end();
+  }
 }
 
 main().catch((e) => {

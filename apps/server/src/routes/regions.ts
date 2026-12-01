@@ -15,7 +15,7 @@ export function registerRegionRoutes(app: FastifyInstance, { regions }: Services
     const q = z.object({ area: areaSchema.optional() }).parse(req.query);
     return regions.list(q.area);
   });
-  app.post('/api/regions', async (req, reply) => reply.status(201).send(regions.create(createSchema.parse(req.body))));
+  app.post('/api/regions', async (req, reply) => reply.status(201).send(await regions.create(createSchema.parse(req.body))));
   /** 重命名：同步更新同区域下使用该地市的项目 */
   app.patch('/api/regions/:id', async (req) => regions.update((req.params as { id: string }).id, updateSchema.parse(req.body)));
   /** 归档式删除：项目上已有的地市文本不变 */

@@ -16,7 +16,7 @@ export function registerAttachmentRoutes(app: FastifyInstance, { attachments }: 
     if (file.file.truncated) {
       throw new AppError(`文件过大，单个文件不能超过 ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB`, 413, 'FILE_TOO_LARGE');
     }
-    return reply.status(201).send(attachments.add(txId, { fileName: file.filename, mimeType: file.mimetype, data }));
+    return reply.status(201).send(await attachments.add(txId, { fileName: file.filename, mimeType: file.mimetype, data }));
   });
 
   // 「删除」= 软删除（记录与磁盘文件保留，仅从列表隐藏并写审计）
@@ -24,7 +24,7 @@ export function registerAttachmentRoutes(app: FastifyInstance, { attachments }: 
 
   // 取文件内容：图片/PDF 在浏览器内预览，其他类型下载。nosniff + 严格 CSP 防止被当作页面执行
   app.get('/api/attachments/:id/file', async (req, reply) => {
-    const { meta, stream, inline } = attachments.open((req.params as { id: string }).id);
+    const { meta, stream, inline } = await attachments.open((req.params as { id: string }).id);
     return reply
       .header('Content-Type', inline ? meta.mimeType : 'application/octet-stream')
       .header('Content-Length', meta.size)
@@ -46,14 +46,14 @@ export function registerAttachmentRoutes(app: FastifyInstance, { attachments }: 
     if (file.file.truncated) {
       throw new AppError(`文件过大，单个文件不能超过 ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB`, 413, 'FILE_TOO_LARGE');
     }
-    return reply.status(201).send(attachments.addToBatch(batchId, { fileName: file.filename, mimeType: file.mimetype, data }));
+    return reply.status(201).send(await attachments.addToBatch(batchId, { fileName: file.filename, mimeType: file.mimetype, data }));
   });
 
   // 「删除」= 软删除（记录与磁盘文件保留，仅从列表隐藏并写审计）
   app.post('/api/batch-attachments/:id/remove', async (req) => attachments.removeBatchAttachment((req.params as { id: string }).id));
 
   app.get('/api/batch-attachments/:id/file', async (req, reply) => {
-    const { meta, stream, inline } = attachments.openBatchAttachment((req.params as { id: string }).id);
+    const { meta, stream, inline } = await attachments.openBatchAttachment((req.params as { id: string }).id);
     return reply
       .header('Content-Type', inline ? meta.mimeType : 'application/octet-stream')
       .header('Content-Length', meta.size)

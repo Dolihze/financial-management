@@ -7,7 +7,7 @@ const bodySchema = z.object({ name: z.string().trim().min(1).max(100) });
 export function registerCounterpartyRoutes(app: FastifyInstance, { counterparties }: Services): void {
   app.get('/api/counterparties', async () => counterparties.list());
   app.post('/api/counterparties', async (req, reply) =>
-    reply.status(201).send(counterparties.create(bodySchema.parse(req.body)))
+    reply.status(201).send(await counterparties.create(bodySchema.parse(req.body)))
   );
   app.patch('/api/counterparties/:id', async (req) =>
     counterparties.update((req.params as { id: string }).id, bodySchema.parse(req.body))

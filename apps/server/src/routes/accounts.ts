@@ -32,7 +32,7 @@ export function registerAccountRoutes(app: FastifyInstance, { accounts }: Servic
   app.get('/api/accounts/:id', async (req) => accounts.get((req.params as { id: string }).id));
 
   app.post('/api/accounts', async (req, reply) => {
-    const created = accounts.create(createSchema.parse(req.body));
+    const created = await accounts.create(createSchema.parse(req.body));
     return reply.status(201).send(created);
   });
 

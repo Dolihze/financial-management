@@ -482,11 +482,11 @@ onMounted(load);
       </span>
     </div>
     <el-table :data="items" v-loading="loading" border class="tx-table" @filter-change="onFilterChange">
-      <el-table-column prop="occurredOn" label="日期" width="160" align="left" header-align="left" />
+      <el-table-column prop="occurredOn" label="日期" width="150" align="left" header-align="left" />
       <el-table-column
         column-key="type"
         label="类型"
-        width="120"
+        width="100"
         align="left"
         header-align="left"
         :filters="typeFilters"
@@ -499,7 +499,7 @@ onMounted(load);
       <el-table-column
         column-key="categoryId"
         label="分类"
-        min-width="240"
+        min-width="190"
         align="left"
         header-align="left"
         :filters="categoryFilterable ? categoryFilters : undefined"
@@ -513,7 +513,7 @@ onMounted(load);
         prop="counterparty"
         column-key="counterpartyId"
         label="往来单位"
-        min-width="170"
+        min-width="150"
         align="left"
         header-align="left"
         :filters="counterpartyFilters"
@@ -521,7 +521,7 @@ onMounted(load);
         :filter-multiple="false"
         :filtered-value="filteredValue(filter.counterpartyId)"
       />
-      <el-table-column label="金额" width="190" align="left" header-align="left">
+      <el-table-column label="金额" width="150" align="left" header-align="left">
         <template #default="{ row }">
           <span :class="{ 'tx-income': amountOf(row) > 0, 'tx-expense': amountOf(row) < 0 }">
             {{ formatMoney(amountOf(row)) }}
@@ -531,7 +531,7 @@ onMounted(load);
       <el-table-column
         column-key="accountId"
         label="资金流向（账户）"
-        min-width="240"
+        min-width="200"
         align="left"
         header-align="left"
         :filters="accountFilters"
@@ -549,7 +549,8 @@ onMounted(load);
           </el-button>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="160" align="left" header-align="left">
+      <el-table-column prop="note" label="备注" min-width="120" align="left" header-align="left" show-overflow-tooltip />
+      <el-table-column label="操作" width="140" align="left" header-align="left">
         <template #default="{ row }">
           <el-tooltip v-if="(row as Transaction).linkedToProject" content="由项目入账自动生成，请在项目中把对应字段切换为「否」回退" placement="top">
             <span class="linked-hint">项目入账</span>
@@ -641,7 +642,7 @@ onMounted(load);
     </el-dialog>
 
     <!-- 相关文件列表：点击文件名用系统默认程序打开，「下载」另存到本机 -->
-    <el-dialog v-model="filesDialog" title="相关文件" width="640px" draggable align-center>
+    <el-dialog v-model="filesDialog" title="相关文件" width="680px" draggable align-center>
       <el-table :data="filesOf?.attachments ?? []" size="small" border max-height="360" empty-text="暂无文件">
         <el-table-column label="文件名" min-width="240" align="left" header-align="left">
           <template #default="{ row }">
@@ -657,7 +658,7 @@ onMounted(load);
         <el-table-column label="上传时间" width="200" align="left" header-align="left">
           <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="80" align="left" header-align="left">
+        <el-table-column label="操作" width="90" align="left" header-align="left">
           <template #default="{ row }">
             <el-button link type="primary" :loading="busyFiles.has(row.id)" @click="downloadAttachment(row)">下载</el-button>
           </template>
@@ -713,6 +714,17 @@ onMounted(load);
 }
 .file-link-text {
   margin-left: 4px;
+}
+/* 表格内按钮/文字一律不换行（日期、相关文件、操作列） */
+.tx-table :deep(td.el-table__cell .cell) {
+  white-space: nowrap;
+}
+.tx-table :deep(td.el-table__cell .cell .el-button + .el-button) {
+  margin-left: 8px;
+}
+/* 备注列允许省略号截断（show-overflow-tooltip 需要 .cell 内可收缩） */
+.tx-table :deep(td.el-table__cell .cell.el-tooltip) {
+  white-space: nowrap;
 }
 /* 时间段 Tab：文字 + 选中底部蓝条（与总览一致） */
 .period-tabs {

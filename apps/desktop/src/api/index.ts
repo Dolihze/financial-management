@@ -33,14 +33,14 @@ import type {
   TransactionSubType,
   TransactionType
 } from '@fm/shared';
-import { del, get, getBaseUrl, patch, post, upload } from './http';
+import { del, get, patch, post, upload } from './http';
 
 /** 乐观锁：所有修改 / 归档 / 删除都必须带上打开编辑页时拿到的 version（缺失后端返回 400，过期返回 409 VERSION_CONFLICT） */
 type WithVersion<T> = T & { version: number };
 
 import { openFileWithSystem, saveFileWithSystem } from './backend';
 
-export { getBackendError, getLogPath, resolveBackendBase, revealLog, waitBackendReady } from './backend';
+export { buildTimeServerUrl, getSavedServerUrl, isTauri, resolveBackendBase, saveServerUrl } from './backend';
 export { setBaseUrl, isVersionConflict } from './http';
 
 export interface TransactionFilter {
@@ -151,7 +151,7 @@ export const api = {
     /** 用系统默认程序打开 */
     openAttachment: async (a: Pick<BatchAttachment, 'id' | 'fileName'>) => {
       const blob = await get<Blob>(`/api/batch-attachments/${a.id}/file`);
-      await openFileWithSystem(blob, a.fileName, `${getBaseUrl()}/api/batch-attachments/${a.id}/file`);
+      await openFileWithSystem(blob, a.fileName);
     },
     /** 下载到用户选择的位置；返回 false 表示用户取消 */
     downloadAttachment: async (a: Pick<BatchAttachment, 'id' | 'fileName'>) =>
@@ -196,7 +196,8 @@ export const api = {
     batchRecalc: (items: BatchRecalcItem[]) => post<BatchRecalcResult>('/api/projects/batch-recalc', { items }),
     /** 「删除」：后端只归档，不物理删除 */
     archive: (id: string, version: number) => post<Project>(`/api/projects/${id}/archive`, { version }),
-    importTemplateUrl: () => `${getBaseUrl()}/api/projects/import/template`,
+    /** 下载项目导入模板：带登录态取回后交给系统另存为（不能直接用链接导航，那样不带 token 会 401） */
+    downloadImportTemplate: async () => saveFileWithSystem(await get<Blob>('/api/projects/import/template'), '项目导入模板.xlsx'),
     importPreview: (file: File) => upload<ProjectImportPreview>('/api/projects/import/preview', file),
     importCommit: (file: File) => upload<ProjectImportResult>('/api/projects/import/commit', file)
   },
@@ -220,12 +221,10 @@ export const api = {
   },
 
   attachments: {
-    /** 文件内容地址 */
-    fileUrl: (id: string) => `${getBaseUrl()}/api/attachments/${id}/file`,
     /** 用系统默认程序打开（图片/PDF/Excel/Word 等都交给对应软件），不会触发下载 */
     open: async (a: Pick<TransactionAttachment, 'id' | 'fileName'>) => {
       const blob = await get<Blob>(`/api/attachments/${a.id}/file`);
-      await openFileWithSystem(blob, a.fileName, `${getBaseUrl()}/api/attachments/${a.id}/file`);
+      await openFileWithSystem(blob, a.fileName);
     },
     /** 下载到用户选择的位置（系统「另存为」对话框）；返回 false 表示用户取消 */
     download: async (a: Pick<TransactionAttachment, 'id' | 'fileName'>) =>
@@ -268,7 +267,8 @@ export const api = {
   },
 
   imports: {
-    templateUrl: () => `${getBaseUrl()}/api/imports/template`,
+    /** 下载流水导入模板（同上，走带登录态的请求） */
+    downloadTemplate: async () => saveFileWithSystem(await get<Blob>('/api/imports/template'), '流水导入模板.xlsx'),
     list: () => get<ImportBatch[]>('/api/imports'),
     preview: (file: File) => upload<ImportPreviewResult>('/api/imports/preview', file),
     commit: (file: File, skipDuplicates: boolean) =>

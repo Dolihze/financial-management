@@ -2,6 +2,8 @@
 import { ElMessage } from 'element-plus';
 import { ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { getBaseUrl, setBaseUrl } from '@/api/http';
+import { getSavedServerUrl, isTauri, resolveBackendBase, saveServerUrl } from '@/api/backend';
 import { useAuthStore } from '@/stores/auth';
 import { useBaseStore } from '@/stores/base';
 import { errorMessage } from '@/utils/format';
@@ -15,6 +17,31 @@ const username = ref('');
 const password = ref('');
 const loading = ref(false);
 const error = ref('');
+
+/** 桌面端可在登录页切换服务器（测试 / 正式环境）；Web 与服务器同源，不需要 */
+const canEditServer = isTauri();
+const showServer = ref(false);
+const serverInput = ref(getSavedServerUrl() ?? '');
+const currentServer = ref(getBaseUrl());
+
+function applyServer() {
+  try {
+    saveServerUrl(serverInput.value);
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e);
+    return;
+  }
+  const url = resolveBackendBase();
+  if (url === null) {
+    error.value = '请填写服务器地址';
+    return;
+  }
+  setBaseUrl(url);
+  currentServer.value = getBaseUrl();
+  error.value = '';
+  ElMessage.success(`已切换服务器：${currentServer.value}`);
+  showServer.value = false;
+}
 
 async function submit() {
   if (!username.value.trim() || !password.value) {
@@ -62,6 +89,13 @@ async function submit() {
         <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" style="margin-bottom: 12px" />
         <el-button type="primary" size="large" style="width: 100%" :loading="loading" @click="submit">登录</el-button>
       </el-form>
+      <div v-if="canEditServer" class="server-box">
+        <el-link type="info" :underline="false" @click="showServer = !showServer">服务器：{{ currentServer || "（未配置）" }}</el-link>
+        <div v-if="showServer" class="server-edit-row">
+          <el-input v-model="serverInput" placeholder="https://fm.example.com（留空 = 恢复默认）" clearable @keyup.enter="applyServer" />
+          <el-button @click="applyServer">保存</el-button>
+        </div>
+      </div>
     </el-card>
   </div>
 </template>
@@ -87,5 +121,15 @@ async function submit() {
   text-align: center;
   color: #909399;
   margin: 6px 0 22px;
+}
+.server-box {
+  margin-top: 16px;
+  text-align: center;
+  font-size: 12px;
+}
+.server-edit-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
 }
 </style>

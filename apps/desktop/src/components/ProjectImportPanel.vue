@@ -7,6 +7,15 @@ import { api } from '@/api';
 import { errorMessage } from '@/utils/format';
 import { areaKeyOf } from '@/utils/projectRoutes';
 
+/** 模板下载需要登录态（Authorization 头），不能用普通链接导航 */
+async function downloadTemplate() {
+  try {
+    await api.projects.downloadImportTemplate();
+  } catch (e) {
+    ElMessage.error(errorMessage(e));
+  }
+}
+
 const router = useRouter();
 const file = ref<File | null>(null);
 const preview = ref<ProjectImportPreview | null>(null);
@@ -53,7 +62,7 @@ async function commit() {
     </el-steps>
 
     <div class="page-toolbar">
-      <el-link type="primary" :href="api.projects.importTemplateUrl()" target="_blank">下载 Excel 模板</el-link>
+      <el-link type="primary" @click="downloadTemplate">下载 Excel 模板</el-link>
       <el-upload :auto-upload="false" :show-file-list="false" accept=".xlsx" :on-change="onFileChange">
         <el-button icon="Upload">选择 Excel 文件</el-button>
       </el-upload>

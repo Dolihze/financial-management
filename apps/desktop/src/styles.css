@@ -1,4 +1,4 @@
-﻿/* 全局字号：在 Element Plus 默认值基础上统一 +2px（弹层挂在 body 下，故写在 :root） */
+/* 全局字号：在 Element Plus 默认值基础上统一 +2px（弹层挂在 body 下，故写在 :root） */
 :root {
   --el-font-size-extra-large: 26px;
   --el-font-size-large: 24px;
@@ -349,12 +349,13 @@ body {
   gap: 6px;
 }
 
-/* 启动失败页：日志文件路径 */
-.log-path {
-  margin-top: 12px;
-  color: var(--el-text-color-secondary);
-  font-size: 18px;
-  word-break: break-all;
+/* 启动失败页（桌面端）：服务器地址输入 */
+.server-edit {
+  display: flex;
+  gap: 8px;
+  width: 520px;
+  max-width: 90vw;
+  margin: 0 auto 12px;
 }
 
 /* 项目「是/否」切换确认框（ElMessageBox customClass）：加宽，避免「往来单位：」等标签被挤成两行；标签固定宽度对齐，控件撑满 */

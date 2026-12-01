@@ -7,6 +7,15 @@ import ProjectImportPanel from '@/components/ProjectImportPanel.vue';
 import { useBaseStore } from '@/stores/base';
 import { errorMessage } from '@/utils/format';
 
+/** 模板下载需要登录态（Authorization 头），不能用普通链接导航 */
+async function downloadTemplate() {
+  try {
+    await api.imports.downloadTemplate();
+  } catch (e) {
+    ElMessage.error(errorMessage(e));
+  }
+}
+
 const base = useBaseStore();
 const file = ref<File | null>(null);
 const preview = ref<ImportPreviewResult | null>(null);
@@ -78,7 +87,7 @@ onMounted(loadBatches);
       </el-steps>
 
       <div class="page-toolbar">
-        <el-link type="primary" :href="api.imports.templateUrl()" target="_blank">下载 Excel 模板</el-link>
+        <el-link type="primary" @click="downloadTemplate">下载 Excel 模板</el-link>
         <el-upload :auto-upload="false" :show-file-list="false" accept=".xlsx" :on-change="onFileChange">
           <el-button icon="Upload">选择 Excel 文件</el-button>
         </el-upload>

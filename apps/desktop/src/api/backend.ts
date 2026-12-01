@@ -1,58 +1,60 @@
 /**
- * 后端地址解析与就绪等待（仅本地桌面模式使用）。
+ * 与运行环境（Tauri 桌面窗口 / 浏览器）相关的能力：
+ * - 服务器地址的读取与保存（解析规则见 ./serverUrl.ts）；
+ * - 附件「用系统程序打开 / 另存为」（Tauri 走系统能力，浏览器走标准下载）。
  *
- * - 开发（vite dev / tauri dev）：端口固定为 DEV_BASE（与 apps/server 默认端口、src-tauri 的 DEV_BACKEND_PORT 一致）
- * - 发布（Tauri 打包）：端口由 Rust 随机选取，通过 `get_backend_url` 命令取得；
- *   就绪由 Rust 发出 `backend-ready` 事件通知，错过事件时用 `is_backend_ready` 补查
- * - 纯浏览器打开页面（没有 Tauri）：直接用开发地址，不等待事件
+ * 桌面端不再随包启动后端：它和 Web 一样，作为客户端连接远程服务器。
  */
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { parseServerUrl, resolveServerUrl } from './serverUrl';
 
 export { DEV_BASE } from './serverUrl';
-import { DEV_BASE } from './serverUrl';
-const EVENT_BACKEND_READY = 'backend-ready';
+
+/** 桌面端用户保存的服务器地址（登录页「服务器地址」设置）；Web 不使用 */
+const SERVER_URL_KEY = 'fm_server_url';
 
 /** 是否运行在 Tauri 窗口里 */
 export function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+/** 读取桌面端保存的服务器地址 */
+export function getSavedServerUrl(): string | null {
+  try {
+    return localStorage.getItem(SERVER_URL_KEY);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * 解析后端基础地址。
- * 开发版固定端口，无需询问 Rust；发布版必须向 Rust 取随机端口，取不到时抛错而不是静默回退，
- * 否则会悄悄连到别的程序占用的 17890 端口。
+ * 校验并保存桌面端的服务器地址（空串 = 清除，恢复为构建时默认地址）。
+ * @returns 保存后的规范化地址；清除时返回 null
  */
-export async function resolveBackendBase(): Promise<string> {
-  const override = import.meta.env.VITE_API_BASE as string | undefined;
-  if (override) return override.replace(/\/$/, '');
-  if (import.meta.env.DEV || !isTauri()) return DEV_BASE;
-  return invoke<string>('get_backend_url');
-}
-
-/** 后端启动失败的真实原因（Rust 侧记录；没有失败或不在 Tauri 里时为 null） */
-export async function getBackendError(): Promise<string | null> {
-  if (!isTauri()) return null;
-  try {
-    return await invoke<string | null>('get_backend_error');
-  } catch {
+export function saveServerUrl(raw: string): string | null {
+  if (!raw.trim()) {
+    localStorage.removeItem(SERVER_URL_KEY);
     return null;
   }
+  const url = parseServerUrl(raw);
+  localStorage.setItem(SERVER_URL_KEY, url);
+  return url;
 }
 
-/** 后端日志文件路径（开发版或不在 Tauri 里时为 null） */
-export async function getLogPath(): Promise<string | null> {
-  if (!isTauri()) return null;
-  try {
-    return await invoke<string | null>('get_log_path');
-  } catch {
-    return null;
-  }
-}
+/** 构建时注入的默认服务器地址（桌面安装包默认连它；Web 跨域部署时也可用） */
+export const buildTimeServerUrl = (): string | null => (import.meta.env.VITE_API_BASE as string | undefined) || null;
 
-/** 在资源管理器中定位日志文件 */
-export async function revealLog(): Promise<void> {
-  await invoke('reveal_log');
+/**
+ * 解析当前应使用的服务器地址。
+ * @returns 地址（空串 = 同源）；null = 桌面端尚未配置，界面需要让用户填写
+ */
+export function resolveBackendBase(): string | null {
+  return resolveServerUrl({
+    saved: getSavedServerUrl(),
+    buildTime: buildTimeServerUrl(),
+    isDev: import.meta.env.DEV,
+    isTauri: isTauri()
+  });
 }
 
 /** 文件名放进 HTTP 头需要 ASCII：用 encodeURIComponent 编码，Rust 侧解码 */
@@ -61,18 +63,20 @@ const nameHeader = (fileName: string) => ({ 'x-file-name': encodeURIComponent(fi
 /**
  * 用系统默认程序打开附件（图片->看图软件，PDF/Excel/Word->对应软件），不触发浏览器下载。
  * Tauri 窗口里把文件内容（原始二进制）交给 Rust，由它写入临时目录后交给系统打开；
- * 纯浏览器环境（开发调试）没有「系统打开」能力，退化为新开标签页。
+ * 浏览器没有「系统打开」能力：用带登录态已取回的 Blob 生成临时地址，在新标签页打开（不再直接导航到后端地址，那样不带 token 会 401）。
  */
-export async function openFileWithSystem(blob: Blob, fileName: string, fallbackUrl: string): Promise<void> {
+export async function openFileWithSystem(blob: Blob, fileName: string): Promise<void> {
   if (isTauri()) {
     await invoke('open_attachment', new Uint8Array(await blob.arrayBuffer()), { headers: nameHeader(fileName) });
     return;
   }
-  window.open(fallbackUrl, '_blank', 'noopener');
+  const url = URL.createObjectURL(blob);
+  window.open(url, '_blank', 'noopener');
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 /**
- * 下载附件：Tauri 窗口里弹出系统「另存为」对话框；纯浏览器环境走浏览器下载。
+ * 下载附件：Tauri 窗口里弹出系统「另存为」对话框；浏览器走标准下载。
  * @returns false 表示用户在对话框里取消了
  */
 export async function saveFileWithSystem(blob: Blob, fileName: string): Promise<boolean> {
@@ -86,38 +90,4 @@ export async function saveFileWithSystem(blob: Blob, fileName: string): Promise<
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
   return true;
-}
-
-/**
- * 等待后端就绪。
- * @returns true=就绪；false=Rust 侧超时或本函数超时
- */
-export async function waitBackendReady(timeoutMs = 70000): Promise<boolean> {
-  if (!isTauri()) return true;
-  if (await invoke<boolean>('is_backend_ready')) return true;
-
-  return new Promise<boolean>((resolve) => {
-    let done = false;
-    let unlisten: () => void = () => {};
-
-    const finish = (ok: boolean) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      unlisten();
-      resolve(ok);
-    };
-
-    const timer = setTimeout(() => finish(false), timeoutMs);
-
-    listen<boolean>(EVENT_BACKEND_READY, (e) => finish(Boolean(e.payload))).then((fn) => {
-      unlisten = fn;
-      if (done) fn();
-    });
-
-    // 监听注册期间事件可能已经发出，补查一次，避免永远等不到
-    invoke<boolean>('is_backend_ready').then((ok) => {
-      if (ok) finish(true);
-    });
-  });
 }

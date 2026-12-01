@@ -5,7 +5,7 @@ import { passwordProblem } from '@fm/shared';
 import { errorMessage } from '@/utils/format';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { api, getBackendError, getLogPath, resolveBackendBase, revealLog, setBaseUrl, waitBackendReady } from '@/api';
+import { api, isTauri, resolveBackendBase, saveServerUrl, setBaseUrl } from '@/api';
 import { setVersionConflictHandler } from '@/api/http';
 import { useAuthStore } from '@/stores/auth';
 import { useBaseStore } from '@/stores/base';
@@ -21,41 +21,48 @@ const onLoginPage = computed(() => route.name === 'login');
 
 const ready = ref(false);
 const failed = ref(false);
-const failMessage = ref('后端服务未能启动，请重启应用');
-/** 后端日志文件路径（发布版才有），失败页展示给用户，方便把日志发给开发者 */
-const logPath = ref<string | null>(null);
+const failMessage = ref('无法连接到服务器');
+/** 桌面端：可在失败页直接修改服务器地址（Web 同源部署没有这个概念） */
+const canEditServer = isTauri();
+const serverInput = ref('');
+/** 桌面端尚未配置服务器地址（安装包没有内置默认地址，且用户还没填过） */
+const needServer = ref(false);
 
-async function openLog() {
+/** 失败页保存服务器地址后重新连接；空串 = 清除自定义地址，恢复默认 */
+async function applyServer() {
   try {
-    await revealLog();
+    saveServerUrl(serverInput.value);
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : String(e));
+    return;
   }
+  await boot();
 }
 
 /**
  * 启动流程：
- * 1. 向 Tauri 取后端地址（发布版端口是随机的）
- * 2. 等 Rust 发出 backend-ready 事件（端口可连接）
- * 3. 再用 /api/health 确认 HTTP 层真的可用（端口通不等于 Fastify 已完成路由注册）
+ * 1. 解析服务器地址（桌面端：用户保存 > 构建时默认；Web：同源）；桌面端没有任何地址就停在「请填写服务器地址」
+ * 2. 用 /api/health 确认服务器可用（网络抖动短重试几次）
+ * 3. 用 refresh token 恢复登录
  */
 async function boot() {
   failed.value = false;
+  needServer.value = false;
   ready.value = false;
   try {
-    setBaseUrl(await resolveBackendBase());
-    if (!(await waitBackendReady())) {
-      // 优先显示 Rust 侧记录的真实原因（进程提前退出、文件缺失、端口被拦截等）
-      throw new Error((await getBackendError()) ?? '等待后端启动超时，请检查后端日志');
+    const url = resolveBackendBase();
+    if (url === null) {
+      needServer.value = true;
+      throw new Error('请先填写服务器地址（由管理员提供，例如 https://fm.example.com）');
     }
-    // 端口就绪后 HTTP 层几乎立刻可用，这里只做短重试兜底
+    setBaseUrl(url);
     for (let i = 0; ; i++) {
       try {
         if ((await api.health()).ok) break;
       } catch (e) {
-        if (i >= 10) throw e;
+        if (i >= 5) throw e;
       }
-      await new Promise((r) => setTimeout(r, 300));
+      await new Promise((r) => setTimeout(r, 500));
     }
     // 先尝试用 refresh token（Web 的 HttpOnly Cookie / 桌面端的本机存储）恢复登录；没有就停在登录页
     await auth.restore();
@@ -68,7 +75,6 @@ async function boot() {
     await router.replace(auth.isLoggedIn && route.name === 'login' ? back : route.fullPath);
   } catch (e) {
     failMessage.value = e instanceof Error ? e.message : String(e);
-    logPath.value = await getLogPath();
     failed.value = true;
   }
 }
@@ -251,14 +257,16 @@ function onMenuSelect(index: string) {
         </el-dropdown>
       </el-header>
       <el-main>
-        <el-result v-if="failed" icon="error" title="无法连接本地服务" :sub-title="failMessage">
+        <el-result v-if="failed" icon="error" :title="needServer ? '尚未配置服务器' : '无法连接服务器'" :sub-title="failMessage">
           <template #extra>
-            <el-button type="primary" @click="boot">重试</el-button>
-            <el-button v-if="logPath" @click="openLog">打开日志位置</el-button>
-            <div v-if="logPath" class="log-path">日志文件：{{ logPath }}</div>
+            <div v-if="canEditServer" class="server-edit">
+              <el-input v-model="serverInput" placeholder="服务器地址，例如 https://fm.example.com" clearable @keyup.enter="applyServer" />
+              <el-button type="primary" @click="applyServer">保存并连接</el-button>
+            </div>
+            <el-button v-if="!needServer" @click="boot">重试</el-button>
           </template>
         </el-result>
-        <div v-else-if="!ready" v-loading="true" style="height: 300px" element-loading-text="正在启动本地服务..." />
+        <div v-else-if="!ready" v-loading="true" style="height: 300px" element-loading-text="正在连接服务器..." />
         <!--
           「正在结算中」与「存档」是两条路由但共用同一个页面组件（批次 / 合同 / 项目），甘肃电信与安徽铁通又共用同一组路由。
           Vue Router 对同一组件会复用实例，只触发路由变化而不重新 onMounted，导致切换后还显示上一页的数据。

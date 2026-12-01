@@ -7,7 +7,7 @@ async function main(): Promise<void> {
   const config = loadConfig();
   let built;
   try {
-    built = await buildApp(config, { logger: true });
+    built = await buildApp(config, { logger: true, maintenance: true });
   } catch (err) {
     if (err instanceof IncompatibleDatabaseError) {
       // 明确提示写到 stderr（连接串里的密码已去掉）

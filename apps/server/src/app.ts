@@ -8,6 +8,7 @@ import { AuthService } from './auth/authService';
 import { installAuth } from './auth/plugin';
 import { parseJwtSecret } from './auth/tokens';
 import { corsOriginCheck, effectiveCorsOrigins } from './cors';
+import { startMaintenance } from './maintenance';
 import { applyServerTimeouts, fastifyOptions, installIdleConnectionReaper, installSecurityHeaders, MULTIPART_LIMITS } from './hardening';
 import { openDatabase, type Db } from './db/database';
 import { registerAccountRoutes } from './routes/accounts';
@@ -67,6 +68,8 @@ export async function buildApp(
     logger?: boolean;
     /** 测试用：直接传入已经建好（并迁移完）的 Db，buildApp 不再自己连库，关闭时也不负责关它 */
     db?: Db;
+    /** 是否启动后台维护任务（清理过期会话）。生产入口 main.ts 开启；测试默认关闭，避免定时器干扰 */
+    maintenance?: boolean;
   } = {}
 ): Promise<BuiltApp> {
   const ownsDb = !opts.db;
@@ -162,6 +165,9 @@ export async function buildApp(
   app.addHook('onClose', async () => {
     if (ownsDb) await db.close();
   });
+
+  // onClose 钩子按注册的相反顺序执行：维护任务在数据库关闭钩子之后注册，所以关闭时先停定时器、再关数据库池
+  if (opts.maintenance) startMaintenance(app, db);
 
   return { app, db, services };
 }

@@ -90,13 +90,20 @@ export interface Account {
   name: string;
   type: AccountType;
   currency: string;
-  /** 期初余额（分） */
+  /** 期初余额（分）：建账时用户输入的数字，不可修改，不随流水变化 */
   openingBalance: number;
+  /**
+   * 未入账金额（分，只读）= 期初余额 − 早于新建日期的流水净额（收入为正）。
+   * 补录新建日期之前的收入视为已入账，会减少它；补录支出会增加它。不影响当前余额，允许为负。
+   */
+  unpostedAmount: number;
+  /** 账户新建日期 YYYY-MM-DD：早于该日期（不含当天）的流水调整未入账金额，当天及之后的流水才计入当前余额 */
+  openedOn: string;
   /** 开户银行（仅银行账户使用，其他类型为空串） */
   bankName: string;
   /** 银行卡号（仅银行账户使用，其他类型为空串） */
   accountNo: string;
-  /** 当前余额（分）= 期初 + 所有分录之和，由后端实时计算 */
+  /** 当前余额（分）= 期初余额 + 新建日期当天及之后的分录之和，由后端实时计算 */
   balance: number;
   note: string;
   archived: boolean;

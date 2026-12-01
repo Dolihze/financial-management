@@ -75,7 +75,16 @@ export const api = {
       note?: string;
     }) =>
       post<Account>('/api/accounts', body),
-    update: (id: string, body: Partial<{ name: string; type: ActiveAccountType; note: string }>) =>
+    update: (
+      id: string,
+      body: Partial<{
+        name: string;
+        type: ActiveAccountType;
+        bankName: string;
+        accountNo: string;
+        note: string;
+      }>
+    ) =>
       patch<Account>(`/api/accounts/${id}`, body),
     archive: (id: string) => post<Account>(`/api/accounts/${id}/archive`)
   },

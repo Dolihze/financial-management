@@ -1,11 +1,11 @@
-# AGENTS.md
+﻿# AGENTS.md
 
 公司财务桌面软件。npm workspaces monorepo：`packages/shared`、`apps/server`、`apps/desktop`。详见 README.md。
 
 ## 必须遵守的规则
 
 - 金额一律「整数分」，只用 `@fm/shared` 的 `toCents/fromCents/formatMoney` 转换；不要在任何地方用浮点做金额运算。
-- 余额由流水推导，不要新增存储余额的列。
+- 余额由流水推导，不要新增存储余额的列。`account.opening_balance`（期初余额）是建账时输入的数字，**不可修改、不随流水变化**（更新接口不接收它）。账户有新建日期 `account.opened_on`（不展示、不可改）：**早于新建日期（不含当天）的流水不计入当前余额，改为调整「未入账金额」`Account.unpostedAmount` = 期初余额 − 早于新建日期的流水净额（过去的收入已入账所以减少它，过去的支出增加它；只读，允许为负，不拒绝）**；当天及之后的流水才计入当前余额（= 期初余额 + 这部分流水）。两个值都由 `AccountService` 的查询实时推导，流水写路径无需额外处理。
 - 删除规则：交易「删除」是物理删除（用 `TransactionService.remove/removeWithinTx`，分录/附件/项目入账关联一并删除，删除前内容写入审计）；账户、合同、批次、项目只「归档」；附件「删除」是软删除（`deleted_at`）。由项目入账生成的流水不能单独编辑/删除（只能在项目里切回「否」回退）；但项目里已入账字段的**金额可以修改**（编辑项目、批量计算），只能通过 `TransactionService.adjustAmountWithinTx` 调整该流水的金额——它会在流水备注追加修改记录并写 `adjust_amount` 审计，不要绕过它直接改 `tx_line`。写操作需同时 `writeAudit`。`tx.status` 列已不再使用（恒为 `normal`），不要再引入「作废」概念。
 - 批次「存档」（`batch.sealed_at` 有值）与「归档/删除」（`archived`）是两回事：存档批次整批只读。任何会修改批次、合同、项目、批次附件的写接口，都必须先调用 `services/sealGuard.ts` 的 `assertBatchWritable / assertContractWritable / assertProjectWritable`（返回 409 `BATCH_SEALED`），新增接口时不要漏掉；Excel 导入命中存档批次整批拒绝。存档要求批次下所有项目「企信收到钱 / 支付下家 / 支付陈沛」全为是（**安徽铁通不使用支付下家 / 支付陈沛，只要求「企信收到钱」为是**），由 `BatchService.seal` 在事务内按批次区域校验。
 - 区域（甘肃电信 / 安徽铁通）：**批次归属单一区域**（`batch.area`），批次号 / 年份在同一区域内唯一。甘肃电信批次用批次号，安徽铁通批次用年份（1990 ~ 2100，存在 `batch_no` 里，没有「未分批」）；标题一律用 `@fm/shared` 的 `batchTitleOf(area, batchNo)`，不要手写「第 N 批」。**严格一致**：合同所属批次的区域必须等于其下项目的区域（409 `AREA_MISMATCH`），任何会让项目进入合同 / 移动合同 / 改项目区域的写路径（合同新增修改、项目换合同、Excel 导入）都要校验。前端项目页路由带 `:areaKey`（`gansu` / `anhui`），层级跳转用 `useProjectRoutes().withArea()`，不要手写 `/projects/...` 路径。

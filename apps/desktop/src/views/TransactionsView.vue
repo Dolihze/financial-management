@@ -482,7 +482,7 @@ onMounted(load);
       </span>
     </div>
     <el-table :data="items" v-loading="loading" border class="tx-table" @filter-change="onFilterChange">
-      <el-table-column prop="occurredOn" label="日期" width="150" align="left" header-align="left" />
+      <el-table-column prop="occurredOn" label="日期" width="137" align="left" header-align="left" />
       <el-table-column
         column-key="type"
         label="类型"
@@ -499,7 +499,7 @@ onMounted(load);
       <el-table-column
         column-key="categoryId"
         label="分类"
-        min-width="190"
+        width="210"
         align="left"
         header-align="left"
         :filters="categoryFilterable ? categoryFilters : undefined"
@@ -513,7 +513,7 @@ onMounted(load);
         prop="counterparty"
         column-key="counterpartyId"
         label="往来单位"
-        width="120"
+        width="130"
         align="left"
         header-align="left"
         :filters="counterpartyFilters"

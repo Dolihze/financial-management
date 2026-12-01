@@ -7,15 +7,19 @@ const createSchema = z.object({
   name: z.string().trim().min(1).max(50),
   type: z.enum(ACCOUNT_TYPES),
   openingBalance: z.number().int().default(0),
+  openedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '新建日期格式应为 YYYY-MM-DD').optional(),
   currency: z.string().default('CNY'),
   bankName: z.string().trim().max(100).default(''),
   accountNo: z.string().trim().max(50).default(''),
   note: z.string().max(200).default('')
 });
 
+// 不含 openingBalance / openedOn：期初余额与新建日期建账后不可修改（未知字段会被 zod 忽略）
 const updateSchema = z.object({
   name: z.string().trim().min(1).max(50).optional(),
   type: z.enum(ACCOUNT_TYPES).optional(),
+  bankName: z.string().trim().max(100).optional(),
+  accountNo: z.string().trim().max(50).optional(),
   note: z.string().max(200).optional()
 });
 

@@ -332,5 +332,23 @@ export const migrations: Migration[] = [
         SELECT lower(hex(randomblob(16))), '陈沛', 0, strftime('%Y-%m-%dT%H:%M:%fZ','now'), 1, 5
         WHERE NOT EXISTS (SELECT 1 FROM counterparty WHERE name = '陈沛');
     `
+  },
+  {
+    version: 10,
+    name: 'account_opened_on',
+    sql: `
+      -- 账户新建日期（YYYY-MM-DD，本地日期）：早于该日期的流水不计入当前余额，而是调整「未入账金额」（期初余额 − 这部分流水净额）；
+      -- 当天及之后的流水才计入当前余额。
+      -- 老账户回填：取「创建日期（created_at 的本地日期）」与「该账户最早一笔流水日期」中较早者，
+      -- 这样升级前已存在的流水都落在新建日期当天或之后，余额口径与升级前完全一致，不会被追溯影响。
+      ALTER TABLE account ADD COLUMN opened_on TEXT NOT NULL DEFAULT '';
+      UPDATE account SET opened_on = date(created_at, 'localtime');
+      UPDATE account SET opened_on = (
+        SELECT MIN(t.occurred_on) FROM tx t JOIN tx_line l ON l.tx_id = t.id WHERE l.account_id = account.id
+      ) WHERE EXISTS (
+        SELECT 1 FROM tx t JOIN tx_line l ON l.tx_id = t.id
+        WHERE l.account_id = account.id AND t.occurred_on < account.opened_on
+      );
+    `
   }
 ];

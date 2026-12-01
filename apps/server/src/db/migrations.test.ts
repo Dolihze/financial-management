@@ -416,6 +416,54 @@ describe('已有数据库自动升级（以后改字段不需要删库重建）'
     fresh.close();
   });
 
+  it('v10 账户新建日期：老账户回填 = 创建日期与最早流水日期中较早者，升级前后余额完全一致、数据不丢', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fm-mig-'));
+    dirs.push(dir);
+    const path = join(dir, 'finance.db');
+
+    const old = new Database(path);
+    old.pragma('journal_mode = WAL');
+    old.pragma('foreign_keys = ON');
+    old.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)');
+    for (const m of migrations.filter((x) => x.version <= 9)) {
+      old.exec(m.sql);
+      old.prepare('INSERT INTO schema_migrations VALUES (?,?,?)').run(m.version, m.name, NOW);
+    }
+    const insAcc = (id: string, createdAt: string, opening: number) =>
+      old.prepare(`INSERT INTO account (id,name,type,opening_balance,created_at,updated_at,device_id) VALUES (?,?,'bank',?,?,?,'d')`).run(id, id, opening, createdAt, createdAt);
+    const insTx = (id: string, acc: string, date: string, amount: number) => {
+      old.prepare(`INSERT INTO tx (id,occurred_on,type,summary,created_at,updated_at,device_id) VALUES (?,?,'income','',?,?,'d')`).run(id, date, NOW, NOW);
+      old.prepare('INSERT INTO tx_line (id,tx_id,account_id,amount) VALUES (?,?,?,?)').run(`l-${id}`, id, acc, amount);
+    };
+    insAcc('a-plain', '2026-03-10T12:00:00Z', 1000); // 流水都在创建之后：新建日期 = 创建日期
+    insTx('t1', 'a-plain', '2026-03-20', 500);
+    insAcc('a-backfill', '2026-03-10T12:00:00Z', 1000); // 有早于创建日期的流水：新建日期回填为最早流水日期
+    insTx('t2', 'a-backfill', '2026-01-05', -200);
+    insTx('t3', 'a-backfill', '2026-04-01', 300);
+    insAcc('a-empty', '2026-03-10T12:00:00Z', 0); // 没有流水
+    old.close();
+
+    const db = openDatabase(path);
+    const opened = (id: string) => (db.prepare('SELECT opened_on FROM account WHERE id = ?').get(id) as { opened_on: string }).opened_on;
+    expect(opened('a-plain')).toBe('2026-03-10');
+    expect(opened('a-backfill')).toBe('2026-01-05');
+    expect(opened('a-empty')).toBe('2026-03-10');
+    // 数据不丢；所有历史流水都落在新建日期当天或之后 => 当前余额 = 期初 + 全部流水（与升级前一致）
+    expect(db.prepare('SELECT COUNT(*) AS n, SUM(amount) AS s FROM tx_line').get()).toEqual({ n: 3, s: 600 });
+    const bal = (id: string) =>
+      (db.prepare(
+        `SELECT a.opening_balance + COALESCE((SELECT SUM(l.amount) FROM tx_line l JOIN tx t ON t.id = l.tx_id WHERE l.account_id = a.id AND t.occurred_on >= a.opened_on), 0) AS b FROM account a WHERE a.id = ?`
+      ).get(id) as { b: number }).b;
+    expect(bal('a-plain')).toBe(1500);
+    expect(bal('a-backfill')).toBe(1100);
+    db.close();
+
+    const fresh = new Database(':memory:');
+    runMigrations(fresh);
+    expect(columns(fresh, 'account')).toContain('opened_on');
+    fresh.close();
+  });
+
   it('新增迁移的约定：版本号从 1 开始连续递增，没有重复或跳号', () => {
     const versions = migrations.map((m) => m.version).sort((a, b) => a - b);
     expect(versions).toEqual(versions.map((_, i) => i + 1));

@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+﻿import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -33,7 +33,7 @@ function multipart(file: Buffer, filename: string, mime: string) {
 
 let accSeq = 0;
 async function makeTx(): Promise<string> {
-  const acc = (await post('/api/accounts', { name: `账户${++accSeq}`, type: 'bank', bankName: '行', accountNo: '1', openingBalance: 0 })).json() as { id: string };
+  const acc = (await post('/api/accounts', { name: `账户${++accSeq}`, type: 'bank', bankName: '行', accountNo: '1', openingBalance: 0, openedOn: '2000-01-01' })).json() as { id: string };
   const tx = await post('/api/transactions', { occurredOn: '2026-05-01', type: 'expense', amount: 1000, accountId: acc.id });
   expect(tx.statusCode).toBe(201);
   return (tx.json() as { id: string }).id;

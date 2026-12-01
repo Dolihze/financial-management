@@ -1,4 +1,4 @@
-import ExcelJS from 'exceljs';
+﻿import ExcelJS from 'exceljs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp, type BuiltApp } from './app';
 
@@ -37,7 +37,7 @@ async function projectXlsx(rows: unknown[][]): Promise<Buffer> {
 
 let accountId = '';
 beforeEach(async () => {
-  const res = await post('/api/accounts', { name: '入账户', type: 'bank', bankName: '测试银行', accountNo: '6222000011112222', openingBalance: 0 });
+  const res = await post('/api/accounts', { name: '入账户', type: 'bank', bankName: '测试银行', accountNo: '6222000011112222', openingBalance: 0, openedOn: '2000-01-01' });
   accountId = (res.json() as { id: string }).id;
 });
 

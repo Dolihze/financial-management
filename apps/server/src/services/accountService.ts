@@ -11,6 +11,9 @@ interface AccountRow {
   opening_balance: number;
   bank_name: string;
   account_no: string;
+  opened_on: string;
+  /** 早于新建日期的流水净额（分，流入为正） */
+  pre_open_net: number;
   balance: number;
   note: string;
   archived: number;
@@ -18,12 +21,22 @@ interface AccountRow {
   updated_at: string;
 }
 
-// 余额 = 期初 + 所有交易的分录之和（由流水实时推导，不单独存储）
+/**
+ * 余额口径（均由流水实时推导，不单独存储）：
+ * - 期初余额 = opening_balance 列（建账时用户输入的数字，不可修改、不会被流水改写）；
+ * - pre_open_net = 早于新建日期（opened_on，不含当天）的流水净额；
+ * - 未入账金额 = 期初余额 − pre_open_net（历史收入已经入账，会减少它；历史支出会增加它；只读，允许为负）；
+ * - 当前余额 = 期初余额 + 新建日期当天及之后的流水之和，早于新建日期的流水不影响它。
+ */
 const ACCOUNT_SELECT = `
   SELECT a.*,
+         COALESCE((
+           SELECT SUM(l.amount) FROM tx_line l JOIN tx t ON t.id = l.tx_id
+           WHERE l.account_id = a.id AND t.occurred_on < a.opened_on
+         ), 0) AS pre_open_net,
          a.opening_balance + COALESCE((
-           SELECT SUM(l.amount) FROM tx_line l
-           WHERE l.account_id = a.id
+           SELECT SUM(l.amount) FROM tx_line l JOIN tx t ON t.id = l.tx_id
+           WHERE l.account_id = a.id AND t.occurred_on >= a.opened_on
          ), 0) AS balance
   FROM account a
 `;
@@ -34,6 +47,8 @@ const toAccount = (r: AccountRow): Account => ({
   type: r.type,
   currency: r.currency,
   openingBalance: r.opening_balance,
+  unpostedAmount: r.opening_balance - r.pre_open_net,
+  openedOn: r.opened_on,
   bankName: r.bank_name,
   accountNo: r.account_no,
   balance: r.balance,
@@ -43,10 +58,22 @@ const toAccount = (r: AccountRow): Account => ({
   updatedAt: r.updated_at
 });
 
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** 服务器本地日期 YYYY-MM-DD（不能用 toISOString：UTC 与本地时区会差一天） */
+export function localToday(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 export interface CreateAccountInput {
   name: string;
   type: ActiveAccountType;
+  /** 期初余额（分）：建账时输入，之后不可修改 */
   openingBalance?: number;
+  /** 新建日期 YYYY-MM-DD；缺省为今天。早于该日期的流水只调整未入账金额，不影响当前余额 */
+  openedOn?: string;
   currency?: string;
   note?: string;
   /** 开户银行、银行卡号：仅银行账户有效，其他类型会被忽略（存空串） */
@@ -83,29 +110,60 @@ export class AccountService {
     if (isBank && (!bankName || !accountNo)) {
       throw new AppError('银行账户必须填写开户银行和银行卡号', 400, 'VALIDATION');
     }
+    const openedOn = input.openedOn ?? localToday();
+    if (!DATE_RE.test(openedOn)) throw new AppError('新建日期格式应为 YYYY-MM-DD', 400, 'VALIDATION');
     this.db.transaction(() => {
       this.db
         .prepare(
-          `INSERT INTO account (id,name,type,currency,opening_balance,bank_name,account_no,note,archived,created_at,updated_at,device_id)
-           VALUES (?,?,?,?,?,?,?,?,0,?,?,?)`
+          `INSERT INTO account (id,name,type,currency,opening_balance,opened_on,bank_name,account_no,note,archived,created_at,updated_at,device_id)
+           VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?)`
         )
         .run(
-          id, input.name, input.type, input.currency ?? 'CNY', input.openingBalance ?? 0,
+          id, input.name, input.type, input.currency ?? 'CNY', input.openingBalance ?? 0, openedOn,
           bankName, accountNo, input.note ?? '', now, now, this.deviceId
         );
-      writeAudit(this.db, this.deviceId, 'account', id, 'create', { ...input, bankName, accountNo });
+      writeAudit(this.db, this.deviceId, 'account', id, 'create', { ...input, openedOn, bankName, accountNo });
     })();
     return this.get(id);
   }
 
-  update(id: string, patch: Partial<Pick<CreateAccountInput, 'name' | 'note' | 'type'>>): Account {
+  /**
+   * 编辑账户。期初余额与新建日期都不可修改：前者是建账时的固定数字，后者决定哪些流水计入当前余额，
+   * 事后改会让历史余额口径漂移（路由层已拒绝带这两个字段的请求）。
+   */
+  update(
+    id: string,
+    patch: Partial<Pick<CreateAccountInput, 'name' | 'note' | 'type' | 'bankName' | 'accountNo'>>
+  ): Account {
     const current = this.get(id);
+    if (current.archived) throw new AppError('账户已归档，不能修改', 409, 'ARCHIVED');
+    const name = patch.name ?? current.name;
+    const type = patch.type ?? current.type;
+    if (name !== current.name) {
+      const dup = this.db.prepare('SELECT 1 FROM account WHERE name = ? AND archived = 0 AND id <> ?').get(name, id);
+      if (dup) throw new AppError(`账户名称已存在: ${name}`, 409, 'DUPLICATE');
+    }
+    // 开户银行 / 卡号仅银行账户有效；非银行账户一律存空串
+    const isBank = type === 'bank';
+    const bankName = isBank ? (patch.bankName ?? current.bankName) : '';
+    const accountNo = isBank ? (patch.accountNo ?? current.accountNo) : '';
+    if (isBank && (!bankName || !accountNo)) {
+      throw new AppError('银行账户必须填写开户银行和银行卡号', 400, 'VALIDATION');
+    }
     this.db.transaction(() => {
       this.db
-        .prepare('UPDATE account SET name = ?, type = ?, note = ?, updated_at = ? WHERE id = ?')
-        .run(patch.name ?? current.name, patch.type ?? current.type, patch.note ?? current.note, nowIso(), id);
-      // 注意：此处不处理 bank_name/account_no，类型变更后银行信息保持不变
-      writeAudit(this.db, this.deviceId, 'account', id, 'update', patch);
+        .prepare('UPDATE account SET name = ?, type = ?, bank_name = ?, account_no = ?, note = ?, updated_at = ? WHERE id = ?')
+        .run(name, type, bankName, accountNo, patch.note ?? current.note, nowIso(), id);
+      writeAudit(this.db, this.deviceId, 'account', id, 'update', {
+        ...patch,
+        before: {
+          name: current.name,
+          type: current.type,
+          bankName: current.bankName,
+          accountNo: current.accountNo,
+          note: current.note
+        }
+      });
     })();
     return this.get(id);
   }

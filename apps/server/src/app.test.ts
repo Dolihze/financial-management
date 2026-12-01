@@ -1,4 +1,4 @@
-import ExcelJS from 'exceljs';
+﻿import ExcelJS from 'exceljs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp, type BuiltApp } from './app';
 
@@ -16,7 +16,7 @@ async function post(url: string, payload: unknown) {
 }
 
 async function makeAccount(name: string, openingBalance = 0) {
-  const res = await post('/api/accounts', { name, type: 'bank', bankName: '测试银行', accountNo: '6222000011112222', openingBalance });
+  const res = await post('/api/accounts', { name, type: 'bank', bankName: '测试银行', accountNo: '6222000011112222', openingBalance, openedOn: '2000-01-01' });
   expect(res.statusCode).toBe(201);
   return res.json() as { id: string };
 }
@@ -59,6 +59,103 @@ describe('账户类型与字段', () => {
     const wx = await post('/api/accounts', { name: '微信商户', type: 'wechat' });
     expect(wx.statusCode).toBe(201);
     expect(wx.json()).toMatchObject({ type: 'wechat', bankName: '', accountNo: '', balance: 0 });
+  });
+
+  it('编辑账户：可改名称/类型/银行信息/备注；期初余额与新建日期不可修改（传了也被忽略）', async () => {
+    const acc = (await post('/api/accounts', { name: '编辑前', type: 'bank', bankName: '甲银行', accountNo: '111', openingBalance: 1000, openedOn: '2026-06-10' })).json() as { id: string };
+    const other = (await post('/api/accounts', { name: '编辑重名对象', type: 'alipay' })).json() as { id: string };
+    const patchAcc = (id: string, body: unknown) =>
+      ctx.app.inject({ method: 'PATCH', url: `/api/accounts/${id}`, payload: body as object });
+
+    const ok = await patchAcc(acc.id, { name: '编辑后', bankName: '乙银行', accountNo: '222', note: '改过' });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toMatchObject({ name: '编辑后', openingBalance: 1000, balance: 1000, bankName: '乙银行', accountNo: '222', note: '改过' });
+
+    // 只改部分字段，其余保持不变
+    const partial = await patchAcc(acc.id, { note: '只改备注' });
+    expect(partial.json()).toMatchObject({ name: '编辑后', openingBalance: 1000, bankName: '乙银行', note: '只改备注' });
+
+    // 期初余额、新建日期不可修改：带上这两个字段也不会生效
+    const locked = await patchAcc(acc.id, { openingBalance: 999_999, openedOn: '2020-01-01', note: '仍是备注' });
+    expect(locked.statusCode).toBe(200);
+    expect(locked.json()).toMatchObject({ openingBalance: 1000, unpostedAmount: 1000, balance: 1000, openedOn: '2026-06-10', note: '仍是备注' });
+
+    // 重名（同名未归档账户）
+    expect((await patchAcc(other.id, { name: '编辑后' })).statusCode).toBe(409);
+    // 保持原名不算重名
+    expect((await patchAcc(acc.id, { name: '编辑后' })).statusCode).toBe(200);
+    // 银行账户不能清空银行信息
+    expect((await patchAcc(acc.id, { bankName: '' })).statusCode).toBe(400);
+    // 改成非银行类型后银行信息被清空
+    const toAlipay = await patchAcc(acc.id, { type: 'alipay' });
+    expect(toAlipay.json()).toMatchObject({ type: 'alipay', bankName: '', accountNo: '' });
+  });
+});
+
+describe('账户新建日期：早于新建日期的流水调整「未入账金额」，不影响当前余额', () => {
+  const today = () => {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  };
+  const newAcc = async (openingBalance: number, openedOn?: string) =>
+    (await post('/api/accounts', { name: `期初账户${Math.random()}`, type: 'alipay', openingBalance, ...(openedOn ? { openedOn } : {}) })).json() as { id: string };
+  const getAcc = async (id: string) => (await ctx.app.inject({ url: `/api/accounts/${id}` })).json() as { openingBalance: number; unpostedAmount: number; balance: number; openedOn: string };
+  const tx = (accountId: string, occurredOn: string, type: 'income' | 'expense', amount: number) =>
+    post('/api/transactions', { occurredOn, type, amount, accountId });
+
+  it('新建日期缺省为今天；可指定；格式错误 400；新账户未入账金额 = 期初余额', async () => {
+    const a = await getAcc((await newAcc(100)).id);
+    expect(a).toMatchObject({ openedOn: today(), openingBalance: 100, unpostedAmount: 100, balance: 100 });
+    expect((await getAcc((await newAcc(100, '2026-03-05')).id)).openedOn).toBe('2026-03-05');
+    expect((await post('/api/accounts', { name: '坏日期', type: 'alipay', openedOn: '2026/03/05' })).statusCode).toBe(400);
+  });
+
+  it('早于新建日期的收入已经入账：减少未入账金额，期初余额与当前余额都不变', async () => {
+    const { id } = await newAcc(10_000, '2026-06-10');
+    expect((await tx(id, '2026-06-09', 'income', 3_000)).statusCode).toBe(201); // 前一天
+    expect(await getAcc(id)).toMatchObject({ openingBalance: 10_000, unpostedAmount: 7_000, balance: 10_000 });
+  });
+
+  it('早于新建日期的支出：增加未入账金额，期初余额与当前余额都不变', async () => {
+    const { id } = await newAcc(10_000, '2026-06-10');
+    expect((await tx(id, '2026-06-09', 'expense', 2_000)).statusCode).toBe(201);
+    expect(await getAcc(id)).toMatchObject({ openingBalance: 10_000, unpostedAmount: 12_000, balance: 10_000 });
+  });
+
+  it('新建当天及之后的流水只增减当前余额，不动未入账金额', async () => {
+    const { id } = await newAcc(10_000, '2026-06-10');
+    expect((await tx(id, '2026-06-10', 'expense', 1_000)).statusCode).toBe(201); // 新建当天
+    expect(await getAcc(id)).toMatchObject({ unpostedAmount: 10_000, balance: 9_000 });
+    expect((await tx(id, '2026-06-11', 'income', 500)).statusCode).toBe(201); // 之后
+    expect(await getAcc(id)).toMatchObject({ unpostedAmount: 10_000, balance: 9_500 });
+  });
+
+  it('不拒绝：历史收入超过期初时未入账金额可以为负', async () => {
+    const { id } = await newAcc(1_000, '2026-06-10');
+    expect((await tx(id, '2026-06-01', 'income', 4_000)).statusCode).toBe(201);
+    expect(await getAcc(id)).toMatchObject({ openingBalance: 1_000, unpostedAmount: -3_000, balance: 1_000 });
+  });
+
+  it('编辑流水：改日期跨过新建日期时，流水从当前余额挪到未入账金额；改金额同步变化', async () => {
+    const { id } = await newAcc(1_000, '2026-06-10');
+    const t = (await tx(id, '2026-06-12', 'expense', 2_000)).json() as { id: string };
+    expect(await getAcc(id)).toMatchObject({ unpostedAmount: 1_000, balance: -1_000 });
+
+    const body = { occurredOn: '2026-06-09', type: 'expense', amount: 2_000, accountId: id };
+    expect((await ctx.app.inject({ method: 'PATCH', url: `/api/transactions/${t.id}`, payload: body })).statusCode).toBe(200);
+    expect(await getAcc(id)).toMatchObject({ openingBalance: 1_000, unpostedAmount: 3_000, balance: 1_000 });
+
+    await ctx.app.inject({ method: 'PATCH', url: `/api/transactions/${t.id}`, payload: { ...body, amount: 400 } });
+    expect(await getAcc(id)).toMatchObject({ unpostedAmount: 1_400, balance: 1_000 });
+  });
+
+  it('删除早于新建日期的流水：未入账金额恢复', async () => {
+    const { id } = await newAcc(5_000, '2026-06-10');
+    const inc = (await tx(id, '2026-06-01', 'income', 1_000)).json() as { id: string };
+    expect(await getAcc(id)).toMatchObject({ unpostedAmount: 4_000 });
+    expect((await ctx.app.inject({ method: 'DELETE', url: `/api/transactions/${inc.id}` })).statusCode).toBe(200);
+    expect(await getAcc(id)).toMatchObject({ unpostedAmount: 5_000, balance: 5_000 });
   });
 });
 
@@ -1063,7 +1160,7 @@ describe('项目管理（Excel 导入）', () => {
 
     /** 一个批次 + 合同 + n 个项目（金额 80_000/40_000/5_000/35_000）；返回项目 id 与入账账户 */
     async function seedProjects(n: number, batchNo = 1) {
-      const acc = (await post('/api/accounts', { name: `批量账户${batchNo}`, type: 'bank', bankName: 'B', accountNo: `${batchNo}`, openingBalance: 1_000_000 })).json() as { id: string };
+      const acc = (await post('/api/accounts', { name: `批量账户${batchNo}`, type: 'bank', bankName: 'B', accountNo: `${batchNo}`, openingBalance: 1_000_000, openedOn: '2000-01-01' })).json() as { id: string };
       const batchId = ((await post('/api/batches', { batchNo })).json() as { id: string }).id;
       const ids: string[] = [];
       for (let i = 0; i < n; i++) {

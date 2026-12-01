@@ -1,14 +1,15 @@
-﻿import ExcelJS from 'exceljs';
+import ExcelJS from 'exceljs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { buildApp, type BuiltApp } from './app';
+import { buildTestApp, type TestApp } from './testing/app';
+import { sql } from './testing/sql';
 
-let ctx: BuiltApp;
+let ctx: TestApp;
 
 beforeEach(async () => {
-  ctx = await buildApp({ host: '127.0.0.1', port: 0, dbPath: ':memory:', deviceId: 'test' });
+  ctx = await buildTestApp();
 });
 afterEach(async () => {
-  await ctx.app.close();
+  await ctx.dispose();
 });
 
 async function post(url: string, payload: unknown) {
@@ -277,7 +278,7 @@ describe('项目管理（Excel 导入）', () => {
       };
     const commit = async (rows: unknown[][], headers?: string[]) =>
       ctx.app.inject({ method: 'POST', url: importUrl('commit'), ...multipart(await projectXlsx(rows, headers)) });
-    const count = (sql: string) => (ctx.db.prepare(sql).get() as { n: number }).n;
+    const count = async (text: string) => ((await ctx.db.get(text)) as { n: number }).n;
     const F = PROJECT_HEADERS_FULL;
 
     it('没有合同编号却把「企信收到钱」填「是」：按行报错（行号为 Excel 行号），预览与确认导入一致，整批不入库', async () => {
@@ -296,9 +297,9 @@ describe('项目管理（Excel 导入）', () => {
       expect(res.statusCode).toBe(422);
       expect(res.json()).toMatchObject({ code: 'IMPORT_INVALID' });
       // 整批不入库：合法的行也不导入，不产生合同/批次
-      expect(count('SELECT COUNT(*) AS n FROM project')).toBe(0);
-      expect(count('SELECT COUNT(*) AS n FROM contract')).toBe(0);
-      expect(count('SELECT COUNT(*) AS n FROM batch')).toBe(0);
+      expect(await count('SELECT COUNT(*) AS n FROM project')).toBe(0);
+      expect(await count('SELECT COUNT(*) AS n FROM contract')).toBe(0);
+      expect(await count('SELECT COUNT(*) AS n FROM batch')).toBe(0);
     });
 
     it('有合同编号：企信收到钱为否 / 是 / 空白 都允许；是否结算只看合同编号', async () => {
@@ -349,7 +350,7 @@ describe('项目管理（Excel 导入）', () => {
       expect((await ctx.app.inject({ url: `/api/projects/${p.id}` })).json()).toMatchObject({
         contractNo: 'HT-1', shPaid: true, qxReceived: 8_000, postedKinds: ['qx_received'] // 标记与金额保持
       });
-      expect(count('SELECT COUNT(*) AS n FROM tx')).toBe(1); // 导入没有新增流水
+      expect(await count('SELECT COUNT(*) AS n FROM tx')).toBe(1); // 导入没有新增流水
     });
 
     it('项目模板本身必须能导入，且导入后有合同编号的在合同里（已结算）、没有的不在合同里（未结算）', async () => {
@@ -378,7 +379,7 @@ describe('项目管理（Excel 导入）', () => {
     const no = (name: string) => list.find((p) => p.name === name)!.batchNo;
     expect([no('甲'), no('乙'), no('丙'), no('丁'), no('戊')]).toEqual([15, 16, 7, null, null]);
     // 批次表：导入时自动创建（含「未分批」兜底批次 0），没有合同的「第9批」不会凭空建批次
-    const nos = (ctx.db.prepare('SELECT batch_no FROM batch WHERE archived = 0 ORDER BY batch_no').all() as Array<{ batch_no: number }>).map((r) => r.batch_no);
+    const nos = (await sql(ctx.db, 'SELECT batch_no FROM batch WHERE archived = 0 ORDER BY batch_no').all() as Array<{ batch_no: number }>).map((r) => r.batch_no);
     expect(nos).toEqual([0, 7, 15, 16]);
 
     const bad = multipart(
@@ -491,7 +492,7 @@ describe('项目管理（Excel 导入）', () => {
         shPaid: false, paidSubcontractor: false, paidChenPei: false
       });
       expect((await list()).find((p) => p.name === '麦积基站项目')).toMatchObject({ contractPrice: 1_300_050, note: '加急' });
-      expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM contract').get()).toEqual({ n: 0 }); // 没有合同编号列，不会建合同
+      expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM contract').get()).toEqual({ n: 0 }); // 没有合同编号列，不会建合同
     });
 
     it('项目名称、合同价是必填列：缺列 422；列在但合同价写错/名称为空按行报错', async () => {
@@ -524,7 +525,7 @@ describe('项目管理（Excel 导入）', () => {
         qxReceived: 80_000, qxSubcontractFee: 40_000, chenPei: 5_000, qxProfit: 35_000,
         shPaid: false, paidSubcontractor: true, paidChenPei: false
       });
-      expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM contract').get()).toEqual({ n: 1 });
+      expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM contract').get()).toEqual({ n: 1 });
     });
 
     it('「没有这一列」和「有这一列但单元格为空」不同：后者是明确的置空/置零', async () => {
@@ -600,7 +601,7 @@ describe('项目管理（Excel 导入）', () => {
       expect(res.statusCode).toBe(200);
       expect(res.json()).toMatchObject(baseBody);
       expect((await ctx.app.inject({ url: `/api/projects/${a}` })).json()).toMatchObject(baseBody);
-      const audit = ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='project' AND entity_id=? AND action='update'").get(a);
+      const audit = await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='project' AND entity_id=? AND action='update'").get(a);
       expect(audit).toEqual({ n: 1 });
     });
 
@@ -609,7 +610,7 @@ describe('项目管理（Excel 导入）', () => {
       const res = await patch(a, { ...baseBody, contractNo: 'HT-HACK' });
       expect(res.statusCode).toBe(200);
       expect(res.json()).toMatchObject({ contractNo: 'HT-1' });
-      expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM contract WHERE contract_no='HT-HACK'").get()).toEqual({ n: 0 });
+      expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM contract WHERE contract_no='HT-HACK'").get()).toEqual({ n: 0 });
     });
 
     it('未结算项目页的编辑不涉及「企信收到钱」：PATCH 省略 shPaid 时保持原值，不入账、不回退，其他字段照常保存', async () => {
@@ -625,7 +626,7 @@ describe('项目管理（Excel 导入）', () => {
       const settled = all.find((p) => p.name === '已结算项目')!.id;
       const open = all.find((p) => p.name === '未结算项目')!.id;
       const { shPaid: _omit, ...withoutFlag } = baseBody;
-      const txBefore = ctx.db.prepare('SELECT COUNT(*) AS n FROM tx').get();
+      const txBefore = await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get();
 
       const r1 = await patch(settled, { ...withoutFlag, name: '已结算项目', region: '改区域1' });
       expect(r1.statusCode).toBe(200);
@@ -633,8 +634,8 @@ describe('项目管理（Excel 导入）', () => {
       const r2 = await patch(open, { ...withoutFlag, name: '未结算项目', region: '改区域2' });
       expect(r2.statusCode).toBe(200);
       expect(r2.json()).toMatchObject({ region: '改区域2', shPaid: false, postedKinds: [] });
-      expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM tx').get()).toEqual(txBefore); // 没有产生任何流水
-      expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM project_posting').get()).toEqual({ n: 0 });
+      expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get()).toEqual(txBefore); // 没有产生任何流水
+      expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM project_posting').get()).toEqual({ n: 0 });
     });
 
     it('已入账的企信实收：省略 shPaid 保存不会回退入账；改金额会同步调整流水（余额随之变化），其他字段可改', async () => {
@@ -668,7 +669,7 @@ describe('项目管理（Excel 导入）', () => {
       expect(res.statusCode).toBe(409);
       expect(res.json()).toMatchObject({ code: 'PROJECT_NOT_IN_CONTRACT' });
       expect((await ctx.app.inject({ url: `/api/projects/${a}` })).json()).toMatchObject({ shPaid: false, postedKinds: [], region: '天水' });
-      expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 });
+      expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 });
     });
 
     it('批次号随合同走、不能通过项目接口修改：请求里带 batchNo 被忽略；保留自己的名称不算重名', async () => {
@@ -704,8 +705,8 @@ describe('项目管理（Excel 导入）', () => {
       expect((await ctx.app.inject({ url: `/api/projects/${a}` })).statusCode).toBe(404);
       const names = ((await ctx.app.inject({ url: '/api/projects' })).json() as Array<{ name: string }>).map((p) => p.name);
       expect(names).toEqual(['项目乙']);
-      expect(ctx.db.prepare('SELECT archived FROM project WHERE id=?').get(a)).toEqual({ archived: 1 }); // 数据还在
-      expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity_id=? AND action='archive'").get(a)).toEqual({ n: 1 });
+      expect(await sql(ctx.db, 'SELECT archived FROM project WHERE id=?').get(a)).toEqual({ archived: 1 }); // 数据还在
+      expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity_id=? AND action='archive'").get(a)).toEqual({ n: 1 });
       expect((await post(`/api/projects/${a}/archive`, {})).statusCode).toBe(404);
       expect((await ctx.app.inject({ url: `/api/projects/${b}` })).statusCode).toBe(200);
     });
@@ -837,8 +838,8 @@ describe('项目管理（Excel 导入）', () => {
       const txs = await txOf(acc);
       expect(txs).toHaveLength(1); // 收入流水已被删除，只剩支出
       expect(txs[0]!.type).toBe('expense');
-      expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM project_posting WHERE project_id=? AND kind='qx_received'").get(id)).toEqual({ n: 0 });
-      expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='tx' AND action='delete'").get()).toEqual({ n: 1 });
+      expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM project_posting WHERE project_id=? AND kind='qx_received'").get(id)).toEqual({ n: 0 });
+      expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='tx' AND action='delete'").get()).toEqual({ n: 1 });
     });
 
     it('项目入账生成的流水不能单独编辑/删除（409 TX_LINKED_TO_PROJECT）；回退后项目状态与流水一致', async () => {
@@ -890,7 +891,7 @@ describe('项目管理（Excel 导入）', () => {
       expect((await txOf(acc))).toHaveLength(0);
       const p = (await ctx.app.inject({ url: `/api/projects/${id}` })).json() as { region: string; shPaid: boolean; postedKinds: string[] };
       expect(p).toMatchObject({ region: '陇南', shPaid: false, postedKinds: [] });
-      expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM project_posting').get()).toEqual({ n: 0 });
+      expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM project_posting').get()).toEqual({ n: 0 });
       expect(await balance(acc)).toBe(1_000_000);
     });
 
@@ -914,14 +915,15 @@ describe('项目管理（Excel 导入）', () => {
       // 收入入第一账户、分包费入第二账户
       expect(await balance(acc)).toBe(1_000_000 + 80_000);
       expect(await balance(acc2)).toBe(500_000 - 40_000);
-      const row = (kind: string) =>
-        ctx.db
-          .prepare("SELECT t.occurred_on AS d, t.counterparty_id AS cp FROM project_posting p JOIN tx t ON t.id=p.tx_id WHERE p.project_id=? AND p.kind=?")
-          .get(id, kind) as { d: string; cp: string | null };
-      expect(row('qx_received')).toMatchObject({ d: '2026-05-01' });
-      expect(row('paid_subcontractor')).toEqual({ d: '2026-05-02', cp: cpId });
+      const row = async (kind: string) =>
+        (await ctx.db.get(
+          'SELECT t.occurred_on AS d, t.counterparty_id AS cp FROM project_posting p JOIN tx t ON t.id=p.tx_id WHERE p.project_id=? AND p.kind=?',
+          id, kind
+        )) as { d: string; cp: string | null };
+      expect(await row('qx_received')).toMatchObject({ d: '2026-05-01' });
+      expect(await row('paid_subcontractor')).toEqual({ d: '2026-05-02', cp: cpId });
       // 审计里记录了各笔入账的账户
-      const audit = JSON.parse((ctx.db.prepare("SELECT payload FROM audit_log WHERE entity='project' AND entity_id=? AND action='update' ORDER BY rowid DESC LIMIT 1").get(id) as { payload: string }).payload) as {
+      const audit = JSON.parse((await sql(ctx.db, "SELECT payload FROM audit_log WHERE entity='project' AND entity_id=? AND action='update' ORDER BY seq DESC LIMIT 1").get(id) as { payload: string }).payload) as {
         postings: Array<{ kind: string; accountId?: string }>;
       };
       expect(audit.postings.find((p) => p.kind === 'qx_received')!.accountId).toBe(acc);
@@ -937,7 +939,7 @@ describe('项目管理（Excel 导入）', () => {
       ).toBe(200);
       expect(await balance(acc)).toBe(1_000_000 + 80_000);
       expect(await balance(acc2)).toBe(500_000 - 5_000);
-      const d = ctx.db.prepare("SELECT t.occurred_on AS d FROM project_posting p JOIN tx t ON t.id=p.tx_id WHERE p.project_id=? AND p.kind='qx_received'").get(id) as { d: string };
+      const d = await sql(ctx.db, "SELECT t.occurred_on AS d FROM project_posting p JOIN tx t ON t.id=p.tx_id WHERE p.project_id=? AND p.kind='qx_received'").get(id) as { d: string };
       expect(d.d).toBe('2026-06-01');
 
       // 回退后再试：一个字段有账户、另一个字段既没有 postings 也没有顶层账户 -> 400，且整体不入账
@@ -1016,10 +1018,10 @@ describe('项目管理（Excel 导入）', () => {
       expect((await txOf(acc)).find((t) => t.type === 'income')!.note).toBe(noteBefore);
 
       // 每次调整都写 tx 审计（含前后金额）和项目审计里的 adjust 记录
-      const adjAudits = ctx.db.prepare("SELECT payload FROM audit_log WHERE entity='tx' AND action='adjust_amount' ORDER BY rowid").all() as Array<{ payload: string }>;
+      const adjAudits = await sql(ctx.db, "SELECT payload FROM audit_log WHERE entity='tx' AND action='adjust_amount' ORDER BY seq").all() as Array<{ payload: string }>;
       expect(adjAudits).toHaveLength(3);
       expect(JSON.parse(adjAudits[0]!.payload)).toMatchObject({ before: { amount: 80_000 }, after: { amount: 99_999 } });
-      const projAudit = JSON.parse((ctx.db.prepare("SELECT payload FROM audit_log WHERE entity='project' AND entity_id=? AND action='update' ORDER BY rowid LIMIT 1 OFFSET 1").get(id) as { payload: string }).payload) as {
+      const projAudit = JSON.parse((await sql(ctx.db, "SELECT payload FROM audit_log WHERE entity='project' AND entity_id=? AND action='update' ORDER BY seq LIMIT 1 OFFSET 1").get(id) as { payload: string }).payload) as {
         postings: Array<{ kind: string; action: string; amount: number; previousAmount?: number }>;
       };
       expect(projAudit.postings).toEqual([expect.objectContaining({ kind: 'qx_received', action: 'adjust', amount: 99_999, previousAmount: 80_000 })]);
@@ -1049,7 +1051,7 @@ describe('项目管理（Excel 导入）', () => {
       expect((await patch(id, full({ shPaid: false, qxReceived: 90_000 }))).statusCode).toBe(200);
       expect(await txOf(acc)).toHaveLength(0);
       expect(await balance(acc)).toBe(1_000_000);
-      const rev = JSON.parse((ctx.db.prepare("SELECT payload FROM audit_log WHERE entity='project' AND entity_id=? AND action='update' ORDER BY rowid DESC LIMIT 1").get(id) as { payload: string }).payload) as {
+      const rev = JSON.parse((await sql(ctx.db, "SELECT payload FROM audit_log WHERE entity='project' AND entity_id=? AND action='update' ORDER BY seq DESC LIMIT 1").get(id) as { payload: string }).payload) as {
         postings: Array<{ action: string; amount: number }>;
       };
       expect(rev.postings).toEqual([expect.objectContaining({ action: 'revert', amount: 90_000 })]);
@@ -1106,9 +1108,9 @@ describe('项目管理（Excel 导入）', () => {
       expect(res.statusCode).toBe(200);
       const txs = await txOf(acc);
       expect(txs).toHaveLength(2);
-      const dates = ctx.db.prepare('SELECT occurred_on AS d FROM tx WHERE id IN (' + txs.map(() => '?').join(',') + ')').all(...txs.map((t) => t.id)) as Array<{ d: string }>;
+      const dates = (await ctx.db.all('SELECT occurred_on AS d FROM tx WHERE id = ANY(?)', txs.map((t) => t.id))) as Array<{ d: string }>;
       expect(dates.map((r) => r.d)).toEqual(['2026-03-15', '2026-03-15']);
-      const audit = JSON.parse((ctx.db.prepare("SELECT payload FROM audit_log WHERE entity_id=? AND action='update' ORDER BY rowid DESC LIMIT 1").get(id) as { payload: string }).payload) as {
+      const audit = JSON.parse((await sql(ctx.db, "SELECT payload FROM audit_log WHERE entity_id=? AND action='update' ORDER BY seq DESC LIMIT 1").get(id) as { payload: string }).payload) as {
         postings: Array<{ date?: string }>;
       };
       expect(audit.postings.map((x) => x.date)).toEqual(['2026-03-15', '2026-03-15']);
@@ -1118,7 +1120,7 @@ describe('项目管理（Excel 导入）', () => {
       const pad = (n: number) => String(n).padStart(2, '0');
       const localToday = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
       await patch(id, full({ shPaid: true, paidSubcontractor: true, paidChenPei: true, postingAccountId: acc }));
-      const row = ctx.db.prepare("SELECT t.occurred_on AS d FROM project_posting p JOIN tx t ON t.id=p.tx_id WHERE p.project_id=? AND p.kind='paid_chen_pei'").get(id) as { d: string };
+      const row = await sql(ctx.db, "SELECT t.occurred_on AS d FROM project_posting p JOIN tx t ON t.id=p.tx_id WHERE p.project_id=? AND p.kind='paid_chen_pei'").get(id) as { d: string };
       expect(row.d).toBe(localToday);
 
       // 非法日期：格式不对、2月30日、空串。先回退上面的入账，再用非法日期尝试，应全部被拒且不产生新流水
@@ -1135,7 +1137,7 @@ describe('项目管理（Excel 导入）', () => {
       const { acc, id } = await setup();
       await patch(id, full({ shPaid: true, postingAccountId: acc }));
       await patch(id, full({ shPaid: false }));
-      const rows = ctx.db.prepare("SELECT payload FROM audit_log WHERE entity='project' AND entity_id=? AND action='update' ORDER BY created_at, rowid").all(id) as Array<{ payload: string }>;
+      const rows = await sql(ctx.db, "SELECT payload FROM audit_log WHERE entity='project' AND entity_id=? AND action='update' ORDER BY created_at, seq").all(id) as Array<{ payload: string }>;
       expect(rows).toHaveLength(2);
       const [a, b] = rows.map((r) => JSON.parse(r.payload) as { postings: Array<{ kind: string; action: string; txId: string; amount: number }> });
       expect(a!.postings).toEqual([expect.objectContaining({ kind: 'qx_received', action: 'post', amount: 80_000 })]);
@@ -1190,7 +1192,7 @@ describe('项目管理（Excel 导入）', () => {
       expect(await getProject(ids[0]!)).toMatchObject({ contractPrice: 100_000, qxReceived: 90_000, qxSubcontractFee: 60_000, chenPei: 4_500, qxProfit: 25_500, shPaid: false });
       expect(await getProject(ids[1]!)).toMatchObject({ qxReceived: 70_000, qxProfit: 16_500 });
       expect(await txOf(acc)).toHaveLength(0);
-      expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='project' AND action='batch_recalc'").get()).toEqual({ n: 2 });
+      expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='project' AND action='batch_recalc'").get()).toEqual({ n: 2 });
     });
 
     it('已入账的字段：同步调整对应流水金额（余额随之变化）并在流水备注留下「批量计算」记录；未入账字段不动账', async () => {
@@ -1214,8 +1216,8 @@ describe('项目管理（Excel 导入）', () => {
       expect(await getProject(ids[1]!)).toMatchObject({ qxReceived: 90_000, postedKinds: ['paid_chen_pei'] });
 
       // 流水审计 + 项目审计的 adjust 记录
-      expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='tx' AND action='adjust_amount'").get()).toEqual({ n: 3 });
-      const a = JSON.parse((ctx.db.prepare("SELECT payload FROM audit_log WHERE entity='project' AND entity_id=? AND action='batch_recalc'").get(ids[0]!) as { payload: string }).payload) as {
+      expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='tx' AND action='adjust_amount'").get()).toEqual({ n: 3 });
+      const a = JSON.parse((await sql(ctx.db, "SELECT payload FROM audit_log WHERE entity='project' AND entity_id=? AND action='batch_recalc'").get(ids[0]!) as { payload: string }).payload) as {
         before: { qxReceived: number }; after: { qxReceived: number }; postings: Array<{ kind: string; action: string; previousAmount: number; amount: number }>;
       };
       expect(a.before.qxReceived).toBe(80_000);
@@ -1250,7 +1252,7 @@ describe('项目管理（Excel 导入）', () => {
       expect(await getProject(ids[0]!)).toMatchObject({ qxReceived: 80_000 }); // 第一个项目也没被改
       expect((await txOf(acc))[0]!.lines[0]!.amount).toBe(80_000);
       expect(await balance(acc)).toBe(1_000_000 + 80_000);
-      expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action IN ('batch_recalc','adjust_amount')").get()).toEqual({ n: 0 });
+      expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE action IN ('batch_recalc','adjust_amount')").get()).toEqual({ n: 0 });
     });
 
     it('存档批次整批只读：命中存档批次的项目拒绝（409 BATCH_SEALED），其他项目也不被修改', async () => {
@@ -1314,7 +1316,7 @@ describe('批次管理', () => {
     await mk(3);
     await mk(20);
     expect(((await get('/api/batches')) as Array<{ batchNo: number }>).map((b) => b.batchNo)).toEqual([20, 15, 3]);
-    expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='batch' AND action='create'").get()).toEqual({ n: 3 });
+    expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='batch' AND action='create'").get()).toEqual({ n: 3 });
 
     const dup = await post('/api/batches', { batchNo: 15 });
     expect(dup.statusCode).toBe(409);
@@ -1347,11 +1349,11 @@ describe('批次管理', () => {
     const b = await mk(5);
     const del = await post(`/api/batches/${b.id}/archive`, {});
     expect(del.statusCode).toBe(200);
-    expect(ctx.db.prepare('SELECT archived FROM batch WHERE id = ?').get(b.id)).toEqual({ archived: 1 }); // 物理上仍在
+    expect(await sql(ctx.db, 'SELECT archived FROM batch WHERE id = ?').get(b.id)).toEqual({ archived: 1 }); // 物理上仍在
     expect((await get('/api/batches')).length).toBe(0);
     expect((await ctx.app.inject({ url: `/api/batches/${b.id}` })).statusCode).toBe(404);
     expect((await post(`/api/batches/${b.id}/archive`, {})).statusCode).toBe(404);
-    expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='batch' AND action='archive'").get()).toEqual({ n: 1 });
+    expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='batch' AND action='archive'").get()).toEqual({ n: 1 });
     expect((await post('/api/batches', { batchNo: 5 })).statusCode).toBe(201); // 归档后批次号可复用
   });
 });
@@ -1390,7 +1392,7 @@ describe('区域（甘肃电信 / 安徽铁通）：批次归属区域，安徽�
     expect((await post('/api/batches', { batchNo: 2009 })).statusCode).toBe(201); // 甘肃的批次号 2009 与安徽的 2009 年互不冲突
 
     // 审计带区域
-    expect(ctx.db.prepare("SELECT payload FROM audit_log WHERE entity='batch' AND action='create' ORDER BY rowid LIMIT 2").all()).toEqual([
+    expect(await sql(ctx.db, "SELECT payload FROM audit_log WHERE entity='batch' AND action='create' ORDER BY seq LIMIT 2").all()).toEqual([
       { payload: expect.stringContaining(GS) },
       { payload: expect.stringContaining(AH) }
     ]);
@@ -1613,7 +1615,7 @@ describe('未结算项目 / 已结算项目（同一张 project 表，按「合�
   });
   const mk = async (over: Record<string, unknown> = {}) => (await post('/api/projects', body(over))).json() as { id: string };
   const count = (action: string) =>
-    ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='project' AND action=?").get(action);
+    sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='project' AND action=?").get(action);
   const names = async (qs: string) => ((await get(`/api/projects${qs}`)) as Array<{ name: string }>).map((p) => p.name).sort();
 
   it('新建项目：不归属合同（未结算）、企信收到钱 = 否、不入账；文本去空白、金额按整数分原样保存；写审计', async () => {
@@ -1633,15 +1635,15 @@ describe('未结算项目 / 已结算项目（同一张 project 表，按「合�
       contractId: null,
       postedKinds: []
     });
-    expect(count('create')).toEqual({ n: 1 });
-    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 });
+    expect(await count('create')).toEqual({ n: 1 });
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 });
   });
 
   it('新建项目不接收「企信收到钱」：请求里带了也被忽略，固定为否', async () => {
     const res = await post('/api/projects', body({ name: '带了也忽略', shPaid: true }));
     expect(res.statusCode).toBe(201);
     expect(res.json()).toMatchObject({ shPaid: false, postedKinds: [] });
-    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 });
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 });
   });
 
   it('settled 筛选：已结算 = 有合同，未结算 = 没有合同；不传返回全部', async () => {
@@ -1687,8 +1689,8 @@ describe('未结算项目 / 已结算项目（同一张 project 表，按「合�
     expect(await names('?settled=false')).toEqual(['项目乙']);
     expect(await names('?settled=true')).toEqual(['项目甲']);
     expect(await get(`/api/projects/${a.id}`)).toMatchObject({ shPaid: false, contractNo: 'HT-1', postedKinds: [] });
-    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 }); // 归入合同不记任何流水
-    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM project_posting').get()).toEqual({ n: 0 });
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 }); // 归入合同不记任何流水
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM project_posting').get()).toEqual({ n: 0 });
   });
 
   it('归入合同后，把「企信收到钱」切换为是才按企信实收入账；切回否则回退；之后才能删除项目', async () => {
@@ -1701,14 +1703,14 @@ describe('未结算项目 / 已结算项目（同一张 project 表，按「合�
     const on = await patch(`/api/projects/${a.id}`, { ...full, shPaid: true, postingAccountId: acc.id, postingDate: '2026-03-15' });
     expect(on.statusCode).toBe(200);
     expect(on.json()).toMatchObject({ shPaid: true, postedKinds: ['qx_received'] });
-    expect(ctx.db.prepare("SELECT type, occurred_on AS d FROM tx").all()).toEqual([{ type: 'income', d: '2026-03-15' }]);
+    expect(await sql(ctx.db, "SELECT type, occurred_on AS d FROM tx").all()).toEqual([{ type: 'income', d: '2026-03-15' }]);
     const bal = async () => ((await get('/api/accounts')) as Array<{ id: string; balance: number }>).find((x) => x.id === acc.id)!.balance;
     expect(await bal()).toBe(100_000 + 500_000); // 企信实收入账
     // 入账流水：内置分类「项目收入」，往来单位固定为上海院；备注「批次合同动作」
     const listed = ((await get('/api/transactions?limit=100')) as { items: Array<{ categoryName: string; counterparty: string; note: string }> }).items;
     expect(listed).toHaveLength(1);
     expect(listed[0]).toMatchObject({ categoryName: '项目收入', counterparty: '上海院', note: '第1批HT-1企信收到钱' });
-    expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='project' AND entity_id=? AND action='update'").get(a.id)).toEqual({ n: 1 });
+    expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='project' AND entity_id=? AND action='update'").get(a.id)).toEqual({ n: 1 });
 
     // 已入账不能直接删除项目
     expect((await post(`/api/projects/${a.id}/archive`, {})).json()).toMatchObject({ code: 'PROJECT_HAS_POSTINGS' });
@@ -1745,12 +1747,12 @@ describe('未结算项目 / 已结算项目（同一张 project 表，按「合�
     });
     expect(ok.statusCode).toBe(200);
     expect(ok.json()).toMatchObject({ name: '改名', chenPei: 60_000, shPaid: false, postedKinds: [] });
-    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 });
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 });
 
     expect((await post(`/api/projects/${p.id}/archive`, {})).statusCode).toBe(200);
-    expect(ctx.db.prepare('SELECT archived FROM project WHERE id = ?').get(p.id)).toEqual({ archived: 1 });
+    expect(await sql(ctx.db, 'SELECT archived FROM project WHERE id = ?').get(p.id)).toEqual({ archived: 1 });
     expect(await names('?settled=false')).toEqual([]);
-    expect(count('archive')).toEqual({ n: 1 });
+    expect(await count('archive')).toEqual({ n: 1 });
   });
 
   it('Excel 导入：识别「企信收到钱」列（仅「是」为真，只打标记不入账）；缺列时新增为否、更新保持原值', async () => {
@@ -1763,7 +1765,7 @@ describe('未结算项目 / 已结算项目（同一张 project 表，按「合�
     expect(by('导入甲')).toMatchObject({ shPaid: true });
     expect(by('导入乙')).toMatchObject({ shPaid: false });
     expect(by('导入丙')).toMatchObject({ shPaid: false });
-    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 }); // 导入不入账
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 }); // 导入不入账
 
     // 缺列：更新已有项目保持原值，新增为否
     expect((await commitRows([['导入甲', 200], ['导入丁', 300]], ['项目名称', '合同价'])).statusCode).toBe(201);
@@ -1844,12 +1846,12 @@ describe('合同管理', () => {
     });
     expect(await get(`/api/projects/${id('项目乙')}`)).toMatchObject({ shPaid: false, postedKinds: [] });
     // 归入合同不记任何流水，不产生入账关联、不改账户余额
-    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 });
-    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM project_posting').get()).toEqual({ n: 0 });
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 });
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM project_posting').get()).toEqual({ n: 0 });
     // 未选的项目不受影响：仍是未结算、不归属合同
     expect(await get(`/api/projects/${id('项目丙')}`)).toMatchObject({ contractId: null, contractNo: '', batchNo: null, shPaid: false, postedKinds: [] });
-    expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='contract' AND action='create'").get()).toEqual({ n: 1 });
-    expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='project' AND action='settle'").get()).toEqual({ n: 0 });
+    expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='contract' AND action='create'").get()).toEqual({ n: 1 });
+    expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='project' AND action='settle'").get()).toEqual({ n: 0 });
   });
 
   it('新增合同不再需要入账账户，也不再要求企信实收大于 0：实收为 0 的项目照样可以归入合同；请求里带 settlement 被忽略', async () => {
@@ -1862,7 +1864,7 @@ describe('合同管理', () => {
     });
     expect(res.statusCode).toBe(201);
     expect(res.json()).toMatchObject({ projectCount: 2 });
-    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 });
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 });
     expect(await get(`/api/projects/${id('零实收项目')}`)).toMatchObject({ contractNo: 'HT-1', shPaid: false, postedKinds: [] });
   });
 
@@ -1994,7 +1996,7 @@ describe('合同管理', () => {
     const blocked = await post(`/api/batches/${b1}/archive`, {});
     expect(blocked.statusCode).toBe(409);
     expect(blocked.json()).toMatchObject({ code: 'BATCH_HAS_CONTRACTS' });
-    expect(ctx.db.prepare('SELECT archived FROM batch WHERE id = ?').get(b1)).toEqual({ archived: 0 });
+    expect(await sql(ctx.db, 'SELECT archived FROM batch WHERE id = ?').get(b1)).toEqual({ archived: 0 });
 
     await patch(`/api/contracts/${c.id}`, { batchId: b2, contractNo: 'HT-1', projects: [] }); // 移走
     expect((await post(`/api/batches/${b1}/archive`, {})).statusCode).toBe(200);
@@ -2031,9 +2033,10 @@ describe('合同管理', () => {
       expect(edited.json()).toMatchObject({ note: '新备注', contractNo: 'HT-1' });
 
       expect((await editContract(contract.id, { contractNo: 'HT-1', note: '', projects: [] })).json()).toMatchObject({ note: '' });
-      const audit = ctx.db
-        .prepare("SELECT payload FROM audit_log WHERE entity='contract' AND entity_id=? AND action='update' ORDER BY rowid")
-        .all(contract.id) as Array<{ payload: string }>;
+      const audit = (await ctx.db.all(
+        "SELECT payload FROM audit_log WHERE entity='contract' AND entity_id=? AND action='update' ORDER BY seq",
+        contract.id
+      )) as Array<{ payload: string }>;
       expect(JSON.parse(audit[0]!.payload)).toMatchObject({ before: { note: '旧备注' }, after: { note: '新备注' } });
       expect(JSON.parse(audit[1]!.payload)).toMatchObject({ before: { note: '新备注' }, after: { note: '' } });
     });
@@ -2095,15 +2098,15 @@ describe('合同管理', () => {
     expect(await get(`/api/contracts/${other.id}`)).toMatchObject({ projectCount: 1, totalPrice: 50 });
 
     // 成功：加入项目乙并改编号（不需要入账账户）；总价 = 各项目合同价之和；项目批次号 = 合同批次；加入不入账
-    const txBefore = (ctx.db.prepare('SELECT COUNT(*) AS n FROM tx').get() as { n: number }).n;
+    const txBefore = (await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get() as { n: number }).n;
     const ok = await editContract(c.id, {
       contractNo: 'HT-1B', projects: [{ projectId: id('项目甲'), contractPrice: 1_000 }, { projectId: id('项目乙'), contractPrice: 30_005 }]
     });
     expect(ok.statusCode).toBe(200);
     expect(ok.json()).toMatchObject({ contractNo: 'HT-1B', batchNo: 3, projectCount: 2, totalPrice: 31_005 });
     expect(await get(`/api/projects/${id('项目乙')}`)).toMatchObject({ contractId: c.id, contractNo: 'HT-1B', batchNo: 3, contractPrice: 30_005, shPaid: false, postedKinds: [] });
-    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: txBefore }); // 加入合同不产生流水
-    const audit = ctx.db.prepare("SELECT payload FROM audit_log WHERE entity='contract' AND entity_id=? AND action='update'").get(c.id) as { payload: string };
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: txBefore }); // 加入合同不产生流水
+    const audit = await sql(ctx.db, "SELECT payload FROM audit_log WHERE entity='contract' AND entity_id=? AND action='update'").get(c.id) as { payload: string };
     expect(JSON.parse(audit.payload).addedProjects).toEqual([id('项目乙')]);
 
     // 请求里未出现的已有项目保持不变（不会被移除）
@@ -2227,10 +2230,10 @@ describe('合同管理', () => {
     const blocked = await post(`/api/contracts/${c.id}/archive`, {});
     expect(blocked.statusCode).toBe(409);
     expect(blocked.json()).toMatchObject({ code: 'CONTRACT_HAS_PROJECTS', message: expect.stringContaining('2 个项目') });
-    expect(ctx.db.prepare('SELECT archived FROM contract WHERE id = ?').get(c.id)).toEqual({ archived: 0 });
+    expect(await sql(ctx.db, 'SELECT archived FROM contract WHERE id = ?').get(c.id)).toEqual({ archived: 0 });
     expect(await get(`/api/contracts/${c.id}`)).toMatchObject({ projectCount: 2, totalPrice: 1000 });
     expect(await get(`/api/projects/${id('项目甲')}`)).toMatchObject({ contractId: c.id, contractNo: 'HT-1', batchNo: 1, contractPrice: 300 });
-    expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='contract' AND action='archive'").get()).toEqual({ n: 0 });
+    expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='contract' AND action='archive'").get()).toEqual({ n: 0 });
 
     // 只删掉一个项目后仍有项目，继续拒绝；剩余项目也删除后才允许
     await post(`/api/projects/${id('项目甲')}/archive`, {});
@@ -2251,8 +2254,8 @@ describe('合同管理', () => {
     expect((await ctx.app.inject({ url: `/api/contracts/${c.id}` })).statusCode).toBe(404);
     expect((await post(`/api/contracts/${c.id}/archive`, {})).statusCode).toBe(404);
     expect((await post('/api/contracts/nope/archive', {})).statusCode).toBe(404);
-    expect(ctx.db.prepare('SELECT archived FROM contract WHERE id = ?').get(c.id)).toEqual({ archived: 1 }); // 物理上仍在
-    expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='contract' AND action='archive'").get()).toEqual({ n: 1 });
+    expect(await sql(ctx.db, 'SELECT archived FROM contract WHERE id = ?').get(c.id)).toEqual({ archived: 1 }); // 物理上仍在
+    expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='contract' AND action='archive'").get()).toEqual({ n: 1 });
     expect((await mkContract(b, 'HT-1', [{ projectId: id('项目乙'), contractPrice: 1 }])).statusCode).toBe(201); // 编号可复用
   });
 
@@ -2267,11 +2270,11 @@ describe('合同管理', () => {
 
     expect((await post(`/api/contracts/${c.id}/archive`, {})).json()).toMatchObject({ code: 'CONTRACT_HAS_PROJECTS' });
     expect((await post(`/api/projects/${id('入账项目')}/archive`, {})).json()).toMatchObject({ code: 'PROJECT_HAS_POSTINGS' });
-    expect(ctx.db.prepare('SELECT archived FROM contract WHERE id = ?').get(c.id)).toEqual({ archived: 0 });
+    expect(await sql(ctx.db, 'SELECT archived FROM contract WHERE id = ?').get(c.id)).toEqual({ archived: 0 });
 
     // 切回否（回退入账，流水删除）→ 删除项目 → 删除合同
     await unpay(id('入账项目'));
-    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 });
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 });
     expect((await post(`/api/projects/${id('入账项目')}/archive`, {})).statusCode).toBe(200);
     expect((await post(`/api/contracts/${c.id}/archive`, {})).statusCode).toBe(200);
   });
@@ -2292,7 +2295,7 @@ describe('合同管理', () => {
     expect(((await get('/api/contracts')) as Array<{ contractNo: string; projectCount: number; batchNo: number }>).find((c) => c.contractNo === 'HT-1')).toMatchObject({ projectCount: 3, batchNo: 3 });
     expect(await get('/api/projects')).toEqual(expect.arrayContaining([expect.objectContaining({ name: '项目戊', batchNo: 3 })]));
     expect(((await get('/api/batches')) as Array<{ batchNo: number }>).map((b) => b.batchNo)).toEqual([4, 3]); // 没有为被忽略的第9批建批次
-    expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='contract' AND action='import_create'").get()).toEqual({ n: 2 });
+    expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='contract' AND action='import_create'").get()).toEqual({ n: 2 });
   });
 
   it('编辑项目可换合同：合同编号、批次号随新合同同步；未归合同/不存在的合同被拒绝；写审计；不传 contractId 保持不变', async () => {
@@ -2316,7 +2319,7 @@ describe('合同管理', () => {
     expect(moved.json()).toMatchObject({ contractId: c2.id, contractNo: 'HT-2', batchNo: 2 });
     expect(await get(`/api/contracts/${c1.id}`)).toMatchObject({ projectCount: 0, totalPrice: 0 });
     expect(await get(`/api/contracts/${c2.id}`)).toMatchObject({ projectCount: 2, totalPrice: 300 });
-    expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='project' AND action='update'").get()).toEqual({ n: 2 });
+    expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='project' AND action='update'").get()).toEqual({ n: 2 });
 
     // 合同不存在 -> 404，且不改动
     const nope = await patch(`/api/projects/${id('项目甲')}`, body('项目甲', { contractId: 'nope', region: '不应保存' }));
@@ -2626,10 +2629,10 @@ describe('账户与余额', () => {
     expect((await ctx.app.inject({ url: `/api/accounts/${a.id}` })).json()).toMatchObject({ balance: 0 });
     expect(((await ctx.app.inject({ url: '/api/transactions' })).json() as { total: number }).total).toBe(0);
     expect((await ctx.app.inject({ url: `/api/transactions/${tx.id}` })).statusCode).toBe(404);
-    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 });
-    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM tx_line').get()).toEqual({ n: 0 });
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 });
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx_line').get()).toEqual({ n: 0 });
     // 审计保留删除前的内容
-    const audit = ctx.db.prepare("SELECT payload FROM audit_log WHERE entity='tx' AND action='delete' AND entity_id=?").get(tx.id) as { payload: string };
+    const audit = await sql(ctx.db, "SELECT payload FROM audit_log WHERE entity='tx' AND action='delete' AND entity_id=?").get(tx.id) as { payload: string };
     expect(JSON.parse(audit.payload)).toMatchObject({ type: 'income', lines: [{ amount: 8_800 }] });
 
     expect((await delJson(`/api/transactions/${tx.id}`)).statusCode).toBe(404);
@@ -2658,10 +2661,10 @@ describe('账户与余额', () => {
       });
       expect(await balance(a.id)).toBe(100_000); // 原账户恢复
       expect(await balance(b.id)).toBe(12_300);
-      expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM tx_line WHERE tx_id = ?').get(tx.id)).toEqual({ n: 1 });
+      expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx_line WHERE tx_id = ?').get(tx.id)).toEqual({ n: 1 });
       expect((await ctx.app.inject({ url: '/api/transactions/summary' })).json()).toMatchObject({ income: 12_300, expense: 0 });
 
-      const audit = ctx.db.prepare("SELECT payload FROM audit_log WHERE entity='tx' AND action='update' AND entity_id=?").get(tx.id) as { payload: string };
+      const audit = await sql(ctx.db, "SELECT payload FROM audit_log WHERE entity='tx' AND action='update' AND entity_id=?").get(tx.id) as { payload: string };
       expect(JSON.parse(audit.payload)).toMatchObject({
         before: { type: 'expense', lines: [{ accountId: a.id, amount: -5_000 }] },
         after: { type: 'income', amount: 12_300 }
@@ -2685,7 +2688,7 @@ describe('账户与余额', () => {
       expect((await patchJson('/api/transactions/nope', body)).statusCode).toBe(404);
 
       expect(await balance(a.id)).toBe(-5_000); // 都没改动
-      expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action='update' AND entity='tx'").get()).toEqual({ n: 0 });
+      expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE action='update' AND entity='tx'").get()).toEqual({ n: 0 });
     });
   });
 
@@ -2735,9 +2738,9 @@ describe('Excel 导入', () => {
     expect(revert.statusCode).toBe(200);
     expect((await ctx.app.inject({ url: `/api/accounts/${acc.id}` })).json()).toMatchObject({ balance: 30_000 });
     // 撤销 = 物理删除该批次的流水，导入批次记录保留为「已撤销」
-    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM tx WHERE import_batch_id = ?').get(batch.id)).toEqual({ n: 0 });
-    expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='tx' AND action='delete'").get()).toEqual({ n: 2 });
-    expect(ctx.db.prepare('SELECT status FROM import_batch WHERE id = ?').get(batch.id)).toEqual({ status: 'reverted' });
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx WHERE import_batch_id = ?').get(batch.id)).toEqual({ n: 0 });
+    expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='tx' AND action='delete'").get()).toEqual({ n: 2 });
+    expect(await sql(ctx.db, 'SELECT status FROM import_batch WHERE id = ?').get(batch.id)).toEqual({ status: 'reverted' });
     // 已撤销的批次不能重复撤销
     expect((await post(`/api/imports/${batch.id}/revert`, {})).statusCode).toBe(409);
   });
@@ -2818,7 +2821,7 @@ describe('收入分类管理', () => {
 
     const items = ((await ctx.app.inject({ url: '/api/transactions' })).json() as { items: Array<{ categoryName: string }> }).items;
     expect(items[0]!.categoryName).toBe('顾问收入');
-    const audit = ctx.db.prepare("SELECT action FROM audit_log WHERE entity='category' AND entity_id=? ORDER BY created_at").all(cat.id);
+    const audit = await sql(ctx.db, "SELECT action FROM audit_log WHERE entity='category' AND entity_id=? ORDER BY created_at").all(cat.id);
     expect(audit).toEqual([{ action: 'create' }, { action: 'update' }]);
   });
 });
@@ -2837,8 +2840,8 @@ describe('删除收入分类（归档式）', () => {
 
     expect((await incomeCats()).map((c) => c.name).sort()).toEqual(['其他收入', '项目收入'].sort());
     // 行仍保留（不物理删除）
-    expect(ctx.db.prepare('SELECT archived FROM category WHERE id = ?').get(cat.id)).toEqual({ archived: 1 });
-    expect(ctx.db.prepare("SELECT action FROM audit_log WHERE entity='category' AND entity_id=? ORDER BY created_at").all(cat.id)).toEqual([
+    expect(await sql(ctx.db, 'SELECT archived FROM category WHERE id = ?').get(cat.id)).toEqual({ archived: 1 });
+    expect(await sql(ctx.db, "SELECT action FROM audit_log WHERE entity='category' AND entity_id=? ORDER BY created_at").all(cat.id)).toEqual([
       { action: 'create' },
       { action: 'delete' }
     ]);
@@ -2954,8 +2957,8 @@ describe('往来单位管理', () => {
     expect(await list()).toEqual([]);
     const items = ((await ctx.app.inject({ url: '/api/transactions' })).json() as { items: Array<{ counterparty: string; counterpartyId: string | null }> }).items;
     expect(items[0]).toMatchObject({ counterparty: '杭州云岚', counterpartyId: null });
-    expect(ctx.db.prepare('SELECT archived FROM counterparty WHERE id = ?').get(cp.id)).toEqual({ archived: 1 });
-    expect(ctx.db.prepare("SELECT action FROM audit_log WHERE entity='counterparty' AND entity_id=? ORDER BY created_at").all(cp.id)).toEqual([
+    expect(await sql(ctx.db, 'SELECT archived FROM counterparty WHERE id = ?').get(cp.id)).toEqual({ archived: 1 });
+    expect(await sql(ctx.db, "SELECT action FROM audit_log WHERE entity='counterparty' AND entity_id=? ORDER BY created_at").all(cp.id)).toEqual([
       { action: 'create' },
       { action: 'delete' }
     ]);
@@ -3038,7 +3041,7 @@ describe('区域管理（地市字典）', () => {
 
     const again = await mk('甘肃电信', '兰州');
     expect(again.id).toBe(lz.id);
-    expect(ctx.db.prepare("SELECT action FROM audit_log WHERE entity='region' AND entity_id=? ORDER BY created_at, rowid").all(lz.id)).toEqual([
+    expect(await sql(ctx.db, "SELECT action FROM audit_log WHERE entity='region' AND entity_id=? ORDER BY created_at, seq").all(lz.id)).toEqual([
       { action: 'create' },
       { action: 'delete' },
       { action: 'restore' }

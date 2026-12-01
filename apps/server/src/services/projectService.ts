@@ -321,7 +321,7 @@ export class ProjectService {
 
   /** 已有的地市（未归档项目里出现过的非空地市，去重，按名称排序），供下拉选择 */
   async regions(): Promise<string[]> {
-    const rows = await this.db.all<{ region: string }>("SELECT DISTINCT region FROM project WHERE archived = 0 AND region <> '' ORDER BY region");
+    const rows = await this.db.all<{ region: string }>(`SELECT region FROM (SELECT DISTINCT region FROM project WHERE archived = 0 AND region <> '') r ORDER BY region COLLATE "C"`);
     return rows.map((r) => r.region);
   }
 

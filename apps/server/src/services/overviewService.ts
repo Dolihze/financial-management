@@ -50,7 +50,7 @@ export class OverviewService {
       `SELECT t.category_id AS "categoryId", COALESCE(c.name,'未分类') AS "categoryName", SUM(-l.amount) AS amount
        FROM tx t JOIN tx_line l ON l.tx_id = t.id LEFT JOIN category c ON c.id = t.category_id
        WHERE t.type='expense' AND t.occurred_on >= ? AND t.occurred_on < ?
-       GROUP BY t.category_id, c.name ORDER BY SUM(-l.amount) DESC, COALESCE(c.name,'未分类')`,
+       GROUP BY t.category_id, c.name ORDER BY SUM(-l.amount) DESC, COALESCE(c.name,'未分类') COLLATE "C"`,
       start, next
     );
 
@@ -79,7 +79,7 @@ export class OverviewService {
       `SELECT ${nameExpr} AS name, ${net} AS balance
        FROM tx t JOIN tx_line l ON l.tx_id = t.id
        WHERE t.type = ?
-       GROUP BY ${nameExpr} HAVING ${net} <> 0 ORDER BY ${net} DESC, ${nameExpr}`,
+       GROUP BY ${nameExpr} HAVING ${net} <> 0 ORDER BY ${net} DESC, ${nameExpr} COLLATE "C"`,
       type
     );
     const items = rows.map((r) => ({ name: r.name, amount: r.balance }));
@@ -119,7 +119,7 @@ export class OverviewService {
                 ${sum} AS amount, COUNT(DISTINCT t.id) AS count
          FROM tx t JOIN tx_line l ON l.tx_id = t.id LEFT JOIN category c ON c.id = t.category_id
          WHERE ${whereSql} AND t.type = ?
-         GROUP BY t.category_id, c.name ORDER BY ${sum} DESC, COALESCE(c.name,'未分类')`,
+         GROUP BY t.category_id, c.name ORDER BY ${sum} DESC, COALESCE(c.name,'未分类') COLLATE "C"`,
         ...params, type
       );
     };
@@ -131,7 +131,7 @@ export class OverviewService {
         `SELECT ${nameExpr} AS name, ${sum} AS amount, COUNT(DISTINCT t.id) AS count
          FROM tx t JOIN tx_line l ON l.tx_id = t.id
          WHERE ${whereSql} AND t.type = ?
-         GROUP BY ${nameExpr} ORDER BY ${sum} DESC, ${nameExpr}`,
+         GROUP BY ${nameExpr} ORDER BY ${sum} DESC, ${nameExpr} COLLATE "C"`,
         ...params, type
       );
     };

@@ -243,7 +243,7 @@ export class BatchService {
        FROM project p JOIN contract c ON c.id = p.contract_id
        WHERE c.batch_id = ? AND c.archived = 0 AND p.archived = 0
          AND (${flags.map((f) => `p.${f.column} = 0`).join(' OR ')})
-       ORDER BY c.contract_no, p.created_at, p.seq`,
+       ORDER BY c.contract_no COLLATE "C", p.created_at, p.seq`,
       batchId
     );
     return rows.map((r) => ({

@@ -49,7 +49,7 @@ export class ContractService {
     ))!;
     const regions = (
       await db.all<{ region: string }>(
-        "SELECT DISTINCT region FROM project WHERE contract_id = ? AND archived = 0 AND region <> '' ORDER BY region",
+        `SELECT region FROM (SELECT DISTINCT region FROM project WHERE contract_id = ? AND archived = 0 AND region <> '') r ORDER BY region COLLATE "C"`,
         row.id
       )
     ).map((r) => r.region);

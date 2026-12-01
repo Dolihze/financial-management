@@ -2,18 +2,21 @@
 
 公司财务桌面软件。目标：记账、Excel 导入、公司账目总览、公司余额，并能追踪**每一笔钱在哪个账户**。
 
-**技术栈**：Tauri 2 + Vue 3 + Element Plus + Pinia ｜ 后端 Node.js (Fastify) + SQLite ｜ npm workspaces monorepo
+**技术栈**：Tauri 2 + Vue 3 + Element Plus + Pinia ｜ 后端 Node.js (Fastify) + PostgreSQL ｜ npm workspaces monorepo
+
+> **迁移说明**：数据库已从 SQLite 迁移到 PostgreSQL（为多用户同时登录做准备，改造计划第一期）。本分支（`migrate/postgres`）完成了数据层迁移，仍是单用户、无登录；用户 / 角色 / 乐观锁 / 附件对象存储 / 远程部署分别在后续各期。
 
 ## 目录结构
 
 ```
 financial-management/
 ├─ packages/shared/        前后端共享：领域类型、金额工具（整数分）
-├─ apps/server/            Node.js 后端（Fastify + better-sqlite3）
-│  ├─ src/db/              数据库连接 + 迁移（只追加新版本，已有库自动升级，详见 AGENTS.md）
-│  ├─ src/services/        业务逻辑（账户/分类/交易/导入/总览）
+├─ apps/server/            Node.js 后端（Fastify + pg / PostgreSQL）
+│  ├─ src/db/              数据库连接池 + 事务封装 + 迁移（只追加新版本，已有库自动升级，详见 AGENTS.md）
+│  ├─ src/services/        业务逻辑（账户/分类/交易/导入/总览），全部异步
 │  ├─ src/routes/          HTTP 路由 + zod 校验
-│  └─ scripts/bundle.mjs   打包 sidecar（esbuild + 便携 Node 运行时）
+│  ├─ src/testing/         测试基础设施（共享嵌入式 PG、每个用例独立 schema、并发竞态钩子）
+│  └─ scripts/             bundle.mjs 打包 / dev-server.ts、dev-pg.ts 开发用本地 PG / seed.ts 演示数据
 └─ apps/desktop/           Vue3 前端 + Tauri 壳
    ├─ src/                 views / stores / api
    └─ src-tauri/           Rust：启动/终止后端 sidecar
@@ -28,15 +31,21 @@ financial-management/
         Tauri(Rust) 启动/关闭 sidecar │  端口：开发固定 17890，发布随机
                           ┌───────────▼───────────┐
                           │ Node.js + Fastify      │
-                          │ SQLite (WAL)           │
+                          │ pg 连接池              │
+                          └───────────┬───────────┘
+                                      │ DATABASE_URL
+                          ┌───────────▼───────────┐
+                          │ PostgreSQL             │
                           └───────────────────────┘
 ```
 
 - 前端只通过 `src/api/` 访问后端，**后期联网只需修改 `api/http.ts` 的 baseUrl 并加 token**，页面代码无需改动。
 - **端口**：开发版固定 `17890`（`npm run dev` 的 wait-on、后端都依赖它）；发布版由 Rust 向系统申请空闲端口，通过环境变量 `FM_PORT` 传给后端，前端用 Tauri 命令 `get_backend_url` 获取，因此不会与其它软件抢端口。
-- 后端仅监听 `127.0.0.1`，不暴露到局域网。
-- 数据库位置：开发时 `%APPDATA%\financial-management\finance.db`；发布后在 Tauri 应用数据目录。
-- 流水附件（相关文件）：文件本体存放在数据库同目录的 `<库文件名>.attachments\`（如 `finance.attachments\`，演示库为 `demo.attachments\`），库里只存元数据。**备份/迁移数据时需要把这个文件夹和 `finance.db` 一起带走**。
+- 后端默认只监听 `127.0.0.1`；上线部署（容器 / 云服务器）通过环境变量 `FM_HOST=0.0.0.0` 对外监听，并必须置于 HTTPS 反向代理之后（认证与 CORS 收紧见后续各期，**当前没有登录，不要直接暴露到公网**）。
+- **数据库**：PostgreSQL，连接串来自环境变量 `DATABASE_URL`（`postgres://用户:密码@主机:5432/库名`），缺失或格式错误后端拒绝启动。
+  - 开发：`npm run dev` 自动在本机拉起**嵌入式 PostgreSQL**（`embedded-postgres`，npm 安装即可，不用单独装 PG），监听 `127.0.0.1:54329`，数据在 `%APPDATA%\financial-management\pgdata`（重启后保留），里面有开发库 `financial_management` 和演示库 `financial_management_demo` 两个互不影响的库。若设置了 `DATABASE_URL`，开发脚本就直接用它、不再启动嵌入式 PG。
+  - 生产：连接托管的 PostgreSQL（如阿里云 RDS / 腾讯云 PostgreSQL），由云厂商负责备份与高可用。
+- 流水附件（相关文件）：文件本体目前仍存放在本机目录 `<数据目录>\attachments\`（可用 `FM_ATTACHMENTS_DIR` 覆盖），库里只存元数据。**这是单机时代的做法，多实例部署前必须改成对象存储（改造计划第三期）；在那之前，备份需要同时备份数据库和这个文件夹**。
 
 ## 核心数据规则（不要破坏）
 
@@ -44,7 +53,7 @@ financial-management/
 2. **余额不单独存储**，实时推导。「期初余额」是建账时输入的数字，不可修改、不随流水变化。账户有「新建日期」（`account.opened_on`，不展示、不可改）：`当前余额 = 期初余额 + 新建日期当天及之后的分录之和`；早于新建日期的流水不进当前余额，而是调整表格里的「未入账金额」（`期初余额 − 早于新建日期的分录之和`，只读）——过去的收入已经入账，会减少它；过去的支出会增加它；允许为负，不拒绝。
 3. **交易 = 若干分录**：收入 / 别人还企信钱 / 贷款 = 入账账户 `+amt`；支出 / 企信借给别人钱 / 还贷 = 出账账户 `-amt`；每笔交易只涉及一个账户。借款、贷款各有两个分类（`tx.sub_type`）：借款 = 企信借给别人钱（`lend`）/ 别人还企信钱（`repay_in`），贷款 = 贷款（`loan`）/ 还贷（`repay_out`）；总览「别人欠企信的」「贷款」是按往来单位统计的未还余额（还款冲减），借款/贷款都不计入收支。
 4. **删除规则**：交易「删除」是物理删除（分录、附件一并删除，删除前的内容完整写入 `audit_log`）；账户只能「归档」（且余额须为 0）；所有变更写入 `audit_log`。
-5. **主键全部 UUID**，并带 `device_id / updated_at / version`，为后期多端同步预留。
+5. **主键全部 UUID**（文本），并带 `device_id / updated_at / version`。`version` 用于后续的乐观锁（改造计划第二期接入）；金额列是 `BIGINT`，驱动层统一把 bigint / numeric 转成 JS number（见 `src/db/database.ts`），**不要绕开它**，否则 `SUM` 等聚合会变成字符串。
 6. **Excel 导入**：预览 → 提交，整批单事务；文件哈希防重复导入；行指纹防重复流水；可整批撤销。
 
 ## 环境要求
@@ -59,30 +68,36 @@ npm install                  # 安装依赖
 npm test                     # 共享包 + 后端测试
 npm run typecheck            # 全部类型检查
 
-# 开发：一条命令同时启动 后端 + 前端(vite) + Tauri 桌面窗口
+# 开发：一条命令同时启动 本地 PostgreSQL + 后端 + 前端(vite) + Tauri 桌面窗口
 npm run dev
-# 关闭桌面窗口 或 Ctrl+C，三者会一起退出
+# 关闭桌面窗口 或 Ctrl+C，全部会一起退出（嵌入式 PG 若是本次拉起的也一并停止）
 # 单独启动某一部分（调试用）：
-#   npm run dev:server   仅后端  http://127.0.0.1:17890
+#   npm run dev:server   本地 PG + 后端  http://127.0.0.1:17890（若设置了 DATABASE_URL 则直接连它）
+#   npm run dev:pg -w @fm/server   仅启动开发用本地 PG（前台运行，Ctrl+C 停止；127.0.0.1:54329）
 #   npm run dev:web      仅前端  http://127.0.0.1:1420（浏览器调试，不开桌面窗口）
 #   npm run tauri:dev    仅桌面壳（需后端已在运行）
 
-# 演示数据：一条命令用演示库启动（后端 + 前端 + 桌面窗口），不会碰真实库 finance.db
-npm run dev:demo                          # demo.db 不存在时自动生成（约 300 笔、近 12 个月、6 个账户）
-npm run dev:demo -- --reset               # 先重新生成演示库再启动
+# 演示数据：一条命令用演示库启动（后端 + 前端 + 桌面窗口），不会碰开发库 financial_management
+npm run dev:demo                          # 演示库为空时自动生成（默认约 50 笔流水、近 3 个月、4 个账户），已有数据则直接使用
+npm run dev:demo -- --reset               # 先清空演示库、重新生成再启动
 npm run dev:demo -- --reset --count=3000 --months=24 --seed=7
-# 只生成不启动：
-npm run seed -w @fm/server                # 已存在 demo.db 则报错，不覆盖
+# 只生成不启动（需要本地开发 PG 已在运行）：
+npm run seed -w @fm/server                # 演示库已有数据则报错，不覆盖
 npm run seed -w @fm/server -- --reset
+# seed 只允许写本机、库名含 demo / test 的数据库，拒绝开发库与任何远程库
 
 # 打包发布（一条命令，产物在 apps/desktop/src-tauri/target/release/bundle/nsis/）
 npm run package
 # 等价于分步执行：
-#   npm run bundle -w @fm/server   先打包后端 sidecar
+#   npm run bundle -w @fm/server   先打包后端（esbuild 单文件 server.cjs，已无原生模块）
 #   npm run tauri:build            生成 NSIS 安装包
+# 注意：发布版 sidecar 需要环境变量 FM_DATABASE_URL（PostgreSQL 连接串）才能启动后端；
+#       这只是过渡期做法，多用户上线后桌面端改为连接远程服务器、不再随包启动后端（改造计划第四期）。
 ```
 
-> `npm run dev` 的启动顺序：先起后端 → 等 `/api/health` 就绪 → 再起 Tauri（其 `beforeDevCommand` 会启动 vite）。
+> 测试：`npm test` 会通过 vitest 的 `globalSetup` 在本机自动启动一个**临时**嵌入式 PG（随机端口，跑完删除），每个用例使用独立 schema，互不干扰，不影响开发库。也可设置 `TEST_DATABASE_URL` 指向自备的 PG（CI 用）。首次运行要初始化数据库，多等几秒。
+>
+> `npm run dev` 的启动顺序：先起本地 PG 与后端 → 等 `/api/health` 就绪（首次要初始化 PG，最长等 120 秒）→ 再起 Tauri（其 `beforeDevCommand` 会启动 vite）。
 > `tauri dev` 为 debug 构建，Rust 侧**不会**启动 sidecar，只会探测 `npm run dev` 启动的后端是否就绪；`tauri build`（release）才会启动随包分发的后端。
 > 开发版端口 17890（后端）/ 1420（前端）被占用时会启动失败，请先关掉旧的开发进程；发布版不受影响（端口随机）。
 
@@ -135,7 +150,7 @@ npm run package
 **存档批次整批只读**：批次的 `sealedAt` 有值时，其批次本身（改号/备注/删除）、其下合同（编辑/删除/加项目/移入移出）、其下项目（编辑含切换三项流程/删除/换合同）、批次相关文件（上传/删除）一律 409 `BATCH_SEALED`；Excel 导入命中存档批次（更新其下项目、引用其合同编号、在其中新建合同）按行报错、整批不入库；要改先取消存档。存档批次仍可读取。未归入合同的项目不属于任何批次，不受影响。`GET /api/batches?sealed=false` 只返回正在结算中的批次（界面「正在结算中」页），`?sealed=true` 只返回存档的批次（界面「存档」页），省略 = 全部。
 
 **区域（甘肃电信 / 安徽铁通）**：项目管理侧边栏是三级菜单「区域 → 正在结算中 / 未结算项目 / 存档」，路由为 `/projects/:areaKey/...`（`gansu` / `anhui`，见 shared 的 `PROJECT_AREA_KEYS`；旧的无区域前缀路径重定向到甘肃电信）。两个区域的页面结构一致，数据各自独立：
-- **批次归属单一区域**（`batch.area`，迁移 v5，已有批次回填甘肃电信）。甘肃电信的批次用**批次号**（第 N 批，1 ~ 100000，0 = 未分批）；安徽铁通的批次用**年份**（如 2009 年，只存一个整数，范围 1990 ~ 2100），年份存在同一个 `batchNo` 字段里。批次号 / 年份**在同一区域内唯一**，两个区域互不冲突（甘肃第 2009 批与安徽 2009 年可以并存）。`POST /api/batches` 的 `area` 省略 = 甘肃电信；`PATCH` 不能改区域（传了不同值 400）。安徽铁通没有「未分批」批次。标题统一用 shared 的 `batchTitleOf(area, batchNo)`：「第 15 批」/「2009 年」。
+- **批次归属单一区域**（`batch.area`，默认甘肃电信）。甘肃电信的批次用**批次号**（第 N 批，1 ~ 100000，0 = 未分批）；安徽铁通的批次用**年份**（如 2009 年，只存一个整数，范围 1990 ~ 2100），年份存在同一个 `batchNo` 字段里。批次号 / 年份**在同一区域内唯一**，两个区域互不冲突（甘肃第 2009 批与安徽 2009 年可以并存）。`POST /api/batches` 的 `area` 省略 = 甘肃电信；`PATCH` 不能改区域（传了不同值 400）。安徽铁通没有「未分批」批次。标题统一用 shared 的 `batchTitleOf(area, batchNo)`：「第 15 批」/「2009 年」。
 - **严格一致**：合同所属批次的区域必须等于其下每个项目的区域，否则 409 `AREA_MISMATCH`——新增 / 修改合同（加入项目、把合同移到另一区域的批次）、项目换合同、已归入合同的项目改区域、Excel 导入（已有合同、同一新合同下区域不一致、安徽铁通新合同未写年份）都会校验。
 - `GET /api/batches`、`GET /api/contracts`（合同按其批次的区域）、`GET /api/projects` 支持 `?area=甘肃电信|安徽铁通`（非法值 400）；前端各页面按菜单所在区域传入。
 - **Excel 导入**的「批次」列按该行区域解释：甘肃电信写「第15批」/ 15，安徽铁通写「2009年」/ 2009；写法与区域不符、年份越界按行报错；新合同建在该行区域下的批次里。
@@ -144,10 +159,12 @@ npm run package
 ## 路线图
 
 - [x] 单机版骨架：账户、记账（收入/支出/借款/贷款）、总览、Excel 导入、删除/撤销、审计日志
-- [ ] 数据备份/恢复（SQLite 在线备份）、本地数据库加密
-- [ ] 对账（银行流水核对）、附件（发票/回单）、报表导出（Excel/PDF）
-- [ ] 用户/角色/权限
-- [ ] 联网：云端服务（PostgreSQL）+ 基于 `audit_log`/`version` 的同步
+- [x] **多用户改造·第一期：数据层迁移到 PostgreSQL**（异步数据层、事务内行锁 / 咨询锁 / 唯一索引防并发、并发测试，见 `src/concurrency.test.ts`）
+- [ ] 第二期：用户 / 角色 / 登录（JWT）、审计记录操作人、**乐观锁**（用 `version` 列，冲突 409 `VERSION_CONFLICT`，工具函数已在 `utils.ts`）
+- [ ] 第三期：附件改对象存储（OSS / COS，私有桶）、后端容器化、部署到云
+- [ ] 第四期：前端登录页，Web 与 Tauri 远程模式（桌面壳不再随包启动后端）
+- [ ] 第五期：安全加固（HTTPS、CORS 白名单、限流）、监控告警、备份恢复演练，再正式上线
+- [ ] 对账（银行流水核对）、报表导出（Excel/PDF）
 - [ ] 手机端（uni-app / Flutter）调用同一套 API
 
 ## 已知待办 / 注意

@@ -18,10 +18,14 @@ const BACKEND_HOST: &str = "127.0.0.1";
 const DEV_BACKEND_PORT: u16 = 17890;
 /// 通知后端监听端口的环境变量（与 apps/server/src/config.ts 一致）
 const BACKEND_PORT_ENV: &str = "FM_PORT";
-/// 后端因数据库结构与当前程序不匹配（旧版本遗留的库）而拒绝启动时的退出码。
+/// 后端因数据库结构与当前程序不匹配（库已被更新版本的程序升级过）而拒绝启动时的退出码。
 /// 与 apps/server/src/db/database.ts 的 EXIT_INCOMPATIBLE_DB 保持一致。
 const EXIT_INCOMPATIBLE_DB: i32 = 78;
-/// 等待后端就绪的最长时间（首次启动要加载原生模块并建库，留足余量）
+/// 发布版 sidecar 连接的 PostgreSQL 连接串所取自的环境变量（再原样传给后端的 DATABASE_URL）。
+/// 迁移到 PostgreSQL 后后端不再有本机数据库文件；多用户上线后桌面端会改为直接连接远程服务器，不再随包启动后端
+/// （改造计划第四期），这里只是过渡期保持发布版可单机自测。
+const DATABASE_URL_ENV: &str = "FM_DATABASE_URL";
+/// 等待后端就绪的最长时间（首次启动要建立数据库连接并执行迁移，留足余量）
 const BACKEND_READY_TIMEOUT: Duration = Duration::from_secs(60);
 /// 前端据此事件得知后端状态，payload 为 bool（true=就绪，false=超时）
 const EVENT_BACKEND_READY: &str = "backend-ready";
@@ -448,14 +452,22 @@ fn spawn_release_backend(app: &tauri::AppHandle, port: u16) -> Result<(), Box<dy
     let data_dir = app.path().app_data_dir()?;
     std::fs::create_dir_all(&data_dir)
         .map_err(|e| format!("无法创建数据目录 {}: {e}", to_plain_path(&data_dir)))?;
-    let db_path = data_dir.join("finance.db");
 
     // 日志文件打不开也不影响启动，只是不落盘
     *app.state::<Backend>().log_path.lock().unwrap() = prepare_log_file(&data_dir);
     log_line(app, "==================== 应用启动 ====================");
     log_line(app, &format!("版本 {}  系统 {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS));
     log_line(app, &format!("数据目录: {}", to_plain_path(&data_dir)));
-    log_line(app, &format!("数据库: {}", to_plain_path(&db_path)));
+
+    // 数据库连接串：必须由环境变量提供。没有就直接报错，不要带着空配置去启动后端
+    let database_url = std::env::var(DATABASE_URL_ENV).unwrap_or_default();
+    if database_url.trim().is_empty() {
+        return Err(format!(
+            "未配置数据库：请设置环境变量 {DATABASE_URL_ENV}（PostgreSQL 连接串，例如 postgres://用户:密码@主机:5432/库名）后重新启动"
+        )
+        .into());
+    }
+    log_line(app, "数据库: 使用环境变量提供的 PostgreSQL 连接串（已隐藏）");
 
     let server_js = app
         .path()
@@ -472,7 +484,7 @@ fn spawn_release_backend(app: &tauri::AppHandle, port: u16) -> Result<(), Box<dy
         .sidecar("node")
         .map_err(|e| format!("找不到随包的 Node 运行时（可能被杀毒软件删除）: {e}"))?
         .args([to_plain_path(&server_js)])
-        .env("FM_DB_PATH", to_plain_path(&db_path))
+        .env("DATABASE_URL", database_url)
         .env(BACKEND_PORT_ENV, port.to_string())
         // 关闭窗口时 stdin 被关闭，后端据此自行退出，与 Job Object 形成双重保障
         .env("FM_EXIT_ON_STDIN_CLOSE", "1");
@@ -483,7 +495,6 @@ fn spawn_release_backend(app: &tauri::AppHandle, port: u16) -> Result<(), Box<dy
 
     // 转发 sidecar 输出到日志；进程提前退出视为启动失败
     let handle = app.clone();
-    let db_path_for_msg = to_plain_path(&db_path);
     tauri::async_runtime::spawn(async move {
         while let Some(event) = rx.recv().await {
             match event {
@@ -501,10 +512,8 @@ fn spawn_release_backend(app: &tauri::AppHandle, port: u16) -> Result<(), Box<dy
                     // 应用正常退出时 stop_backend 会 kill，此时 ready 已为 true，不算失败
                     if !handle.state::<Backend>().ready.load(Ordering::SeqCst) {
                         let message = if payload.code == Some(EXIT_INCOMPATIBLE_DB) {
-                            // 数据库是旧结构：后端已拒绝启动且没有修改库里的数据，只需备份后删除让它重建
-                            format!(
-                                "数据库结构与当前程序不匹配（旧版本遗留的数据库），程序没有修改其中的数据。请先备份，再删除 {db_path_for_msg}（及同名的 -wal、-shm 文件），重新启动即可自动重建。"
-                            )
+                            // 库已被更新版本的程序升级过：后端已拒绝启动且没有修改库里的数据，升级本程序即可
+                            "数据库结构与当前程序不匹配（数据库已被更新版本的程序升级过），程序没有修改其中的数据。请把程序升级到与数据库匹配的版本，或连接到正确的数据库。".to_string()
                         } else {
                             format!("后端进程启动后立即退出（退出码 {:?}），详见日志", payload.code)
                         };

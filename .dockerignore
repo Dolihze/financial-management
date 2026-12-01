@@ -3,8 +3,7 @@
 **/dist
 **/dist-docker
 **/target
-apps/desktop
-!apps/desktop/package.json
+apps/desktop/src-tauri
 **/*.log
 .env
 .env.*

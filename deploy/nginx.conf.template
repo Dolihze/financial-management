@@ -1,0 +1,53 @@
+# 由 nginx 官方镜像在启动时用环境变量渲染（只替换 ${FM_UPSTREAM}，其余 $ 开头的 nginx 变量保持不变）。
+# 同域部署：/ 是静态站，/api 反代到后端。HTTPS 终止（证书、80 跳 443、HSTS）属于第五期，
+# 上线前要在本层或云负载均衡处加上，并让后端设 FM_COOKIE_SECURE=1、FM_TRUST_PROXY=1。
+server {
+    listen 80;
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # 与后端 multipart 的 20MB 单文件上限对齐，留一点表单开销余量
+    client_max_body_size 25m;
+
+    # 容器健康检查，不经过后端
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # API 反向代理：保留原始 Host 与客户端 IP（后端需 FM_TRUST_PROXY=1 才会采信）
+    location /api/ {
+        proxy_pass http://${FM_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 120s;   # Excel 导入等较慢请求
+        proxy_send_timeout 120s;
+        proxy_request_buffering on;
+    }
+
+    # 带内容哈希的构建产物可长期缓存；入口页不缓存，保证发布后用户拿到新版本
+    location /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        try_files $uri =404;
+    }
+    location = /index.html {
+        add_header Cache-Control "no-cache";
+    }
+
+    # 前端用 hash 路由，不需要 history fallback；未知路径直接 404
+    location / {
+        try_files $uri $uri/ =404;
+    }
+
+    # 基础安全头（CSP 与 HSTS 留到第五期随 HTTPS 一并收紧）
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "same-origin" always;
+}

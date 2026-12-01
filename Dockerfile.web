@@ -1,0 +1,26 @@
+# Web 前端 + Nginx 同域反向代理镜像。构建上下文是仓库根目录：docker build -f Dockerfile.web -t fm-web .
+# 静态资源与 /api 在同一个域名下（同源）：不需要 CORS，refresh Cookie 的 SameSite=Strict 照常可用。
+#
+# 阶段一：构建前端（不设 VITE_API_BASE → 前端使用同源地址，由 Nginx 把 /api 转给后端）
+FROM node:24-slim AS build
+WORKDIR /repo
+COPY package.json package-lock.json ./
+COPY packages/shared/package.json packages/shared/
+COPY apps/desktop/package.json apps/desktop/
+COPY apps/server/package.json apps/server/
+RUN npm ci --workspace @fm/desktop --workspace @fm/shared --include-workspace-root --ignore-scripts
+COPY tsconfig.base.json ./
+COPY packages/shared packages/shared
+COPY apps/desktop apps/desktop
+# 只做 vite 构建（类型检查在 CI / 本地 npm run typecheck 完成），产物 apps/desktop/dist
+RUN npx --workspace @fm/desktop vite build
+
+# 阶段二：Nginx 托管静态资源并反代 /api
+FROM nginx:1.27-alpine
+COPY deploy/nginx.conf.template /etc/nginx/templates/default.conf.template
+COPY --from=build /repo/apps/desktop/dist /usr/share/nginx/html
+# 后端地址（compose 里服务名 server:17890）；官方镜像启动时会把模板里的 ${...} 用环境变量替换
+ENV FM_UPSTREAM=server:17890
+EXPOSE 80
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD wget -qO- http://127.0.0.1/healthz >/dev/null || exit 1

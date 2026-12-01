@@ -10,18 +10,35 @@
 #   docker compose --profile local up -d --build
 #   首次需在 MinIO 控制台（http://127.0.0.1:9001，minioadmin/minioadmin）创建桶 fm-local
 #
-# HTTPS：本期不含反向代理。上线前必须在前面放 HTTPS 反向代理（Nginx / Caddy / 云负载均衡）并设 FM_COOKIE_SECURE=1，
-# 见改造计划第五期；在此之前不要把 17890 端口直接暴露到公网。
+# 访问入口：http://127.0.0.1:8080（Web 与 /api 同域）。HTTPS 终止（证书、跳转、HSTS）属于第五期：上线前必须在
+# web 前面加 HTTPS（云负载均衡或外层 Nginx / Caddy），并设 FM_COOKIE_SECURE=1；在此之前不要直接暴露到公网。
 services:
+  # 后端：只在 compose 内部网络暴露，由 web 容器（Nginx）同域反代 /api；不映射到宿主机端口
   server:
     build: .
     image: fm-server:latest
     env_file: .env
     environment:
       FM_HOST: 0.0.0.0
+      # 后端在 Nginx 后面：信任 X-Forwarded-* 取真实客户端 IP
+      FM_TRUST_PROXY: "1"
+    expose:
+      - "17890"
+    restart: unless-stopped
+
+  # Web 前端 + Nginx：静态站与 /api 同域（同源，不需要 CORS，Cookie 的 SameSite=Strict 可用）。
+  # 桌面端（Tauri）也连这个地址。默认只绑定本机回环，由云负载均衡 / 外层 HTTPS 终止后转发（第五期）。
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    image: fm-web:latest
+    environment:
+      FM_UPSTREAM: server:17890
     ports:
-      # 默认只绑定本机回环地址，由同机反向代理转发；确需对外时再改，并先完成第五期加固
-      - "127.0.0.1:17890:17890"
+      - "127.0.0.1:8080:80"
+    depends_on:
+      - server
     restart: unless-stopped
 
   postgres:

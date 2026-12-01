@@ -25,6 +25,19 @@ services:
     expose:
       - "17890"
     restart: unless-stopped
+    # 就绪探针：数据库连得上才算就绪（web 据此决定何时启动）。存活判断仍是镜像里的 HEALTHCHECK（/api/health，不查库），
+    # 数据库抖动只会让服务「未就绪」，不会让容器被反复重启
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:17890/api/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    # 优雅停止：先停收新请求、等在途请求结束再退出；给足时间（要大于后端的关闭兜底，见 main.ts）
+    stop_grace_period: 40s
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
 
   # Web 前端 + Nginx：静态站与 /api 同域（同源，不需要 CORS，Cookie 的 SameSite=Strict 可用）。
   # 桌面端（Tauri）也连这个地址。默认只绑定本机回环，由云负载均衡 / 外层 HTTPS 终止后转发（第五期）。
@@ -38,8 +51,13 @@ services:
     ports:
       - "127.0.0.1:8080:80"
     depends_on:
-      - server
+      server:
+        condition: service_healthy
     restart: unless-stopped
+    stop_grace_period: 20s
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
 
   postgres:
     profiles: ["local"]

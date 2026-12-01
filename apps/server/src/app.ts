@@ -37,6 +37,9 @@ import { RegionService } from './services/regionService';
 import { TransactionService } from './services/transactionService';
 import { AppError } from './utils';
 
+/** 就绪探针查库的超时：要明显短于编排器 / 负载均衡的探测超时（通常 3~5 秒） */
+const READY_CHECK_TIMEOUT_MS = 2000;
+
 export interface Services {
   auth: AuthService;
   accounts: AccountService;
@@ -123,7 +126,23 @@ export async function buildApp(
   // 鉴权必须先于所有业务路由安装：每个路由必须声明访问级别，漏声明则启动失败
   installAuth(app, services.auth);
 
+  // 存活探针：只说明进程活着、能处理 HTTP，不查库。数据库抖动时不应该让编排器把容器反复重启（重启也解决不了数据库问题）
   app.get('/api/health', { config: { access: 'public' } }, async () => ({ ok: true, time: new Date().toISOString() }));
+
+  // 就绪探针：数据库能连通才算就绪（查一次 SELECT 1，带短超时快速失败）。
+  // 给负载均衡 / 监控告警用：不就绪时只摘流量与告警，不重启。响应不含任何内部细节。
+  app.get('/api/ready', { config: { access: 'public' } }, async (_req, reply) => {
+    try {
+      await Promise.race([
+        db.get('SELECT 1 AS ok'),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), READY_CHECK_TIMEOUT_MS).unref())
+      ]);
+      return { ok: true, time: new Date().toISOString() };
+    } catch (e) {
+      app.log.warn({ err: e }, '就绪检查失败：数据库不可用');
+      return reply.status(503).send({ ok: false, code: 'NOT_READY', message: '服务暂不可用' });
+    }
+  });
 
   registerAuthRoutes(app, services.auth, { secureCookie: config.secureCookie, ...(config.authRateLimit ? { rateLimit: config.authRateLimit } : {}) });
   registerAuditRoutes(app, db);

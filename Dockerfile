@@ -23,7 +23,8 @@ WORKDIR /app
 COPY --from=build /repo/apps/server/dist-docker/server.cjs ./server.cjs
 USER node
 EXPOSE 17890
-# 不依赖 curl：用 node 自带的 fetch 探活 /api/health
+# 存活探针：用 node 自带的 fetch（不依赖 curl）探 /api/health。它不查库——数据库抖动不应让容器被判不健康而重启；
+# 是否就绪（数据库可连）看 /api/ready，由 compose / 负载均衡 / 监控使用
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.FM_PORT||17890)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 CMD ["node", "server.cjs"]

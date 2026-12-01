@@ -85,8 +85,6 @@ function resetPages() {
   borrowPage.value = 1;
   loanPage.value = 1;
 }
-/** 序号需跨页连续 */
-const indexOf = (page: number) => (i: number) => (page - 1) * pageSize.value + i + 1;
 // 切换维度 Tab 后回到第 1 页（时间段变化在 loadPeriod 里重置）
 watch(incomeTab, () => (incomePage.value = 1));
 watch(expenseTab, () => (expensePage.value = 1));
@@ -173,7 +171,6 @@ onMounted(() => {
             <div class="pane-title">资金分布</div>
             <div class="pane-table">
               <el-table :data="accountPageRows" size="small" height="100%" :row-class-name="() => 'tall-row'" empty-text="还没有账户，请先到「账户管理」创建">
-                <el-table-column type="index" :index="indexOf(accountPage)" label="#" width="36" />
                 <el-table-column prop="name" label="账户" show-overflow-tooltip />
                 <el-table-column label="余额" align="right" width="152">
                   <template #default="{ row }"><b :class="row.balance < 0 ? 'money-out' : ''">{{ formatMoney(row.balance) }}</b></template>
@@ -191,7 +188,6 @@ onMounted(() => {
             </el-tabs>
             <div class="pane-table">
               <el-table :data="incomePageRows" size="small" height="100%" :row-class-name="() => 'tall-row'" empty-text="该时间段没有收入数据">
-                <el-table-column type="index" :index="indexOf(incomePage)" label="#" width="36" />
                 <el-table-column prop="name" :label="incomeTab === 'category' ? '分类' : '往来单位'" show-overflow-tooltip />
                 <el-table-column label="金额" width="132">
                   <template #default="{ row }"><b class="amount-income">{{ formatMoney(row.amount) }}</b></template>
@@ -209,7 +205,6 @@ onMounted(() => {
             </el-tabs>
             <div class="pane-table">
               <el-table :data="expensePageRows" size="small" height="100%" :row-class-name="() => 'tall-row'" empty-text="该时间段没有支出数据">
-                <el-table-column type="index" :index="indexOf(expensePage)" label="#" width="36" />
                 <el-table-column prop="name" :label="expenseTab === 'category' ? '分类' : '往来单位'" show-overflow-tooltip />
                 <el-table-column label="金额" width="132">
                   <template #default="{ row }"><b class="amount-expense">{{ formatMoney(row.amount) }}</b></template>
@@ -224,7 +219,6 @@ onMounted(() => {
             <div class="pane-title">别人欠企信明细</div>
             <div class="pane-table">
               <el-table :data="borrowPageRows" size="small" height="100%" :row-class-name="() => 'tall-row'" empty-text="暂无借款记录">
-                <el-table-column type="index" :index="indexOf(borrowPage)" label="#" width="36" />
                 <el-table-column prop="name" label="欠企信对象" show-overflow-tooltip />
                 <el-table-column label="金额" width="132">
                   <template #default="{ row }"><b :class="row.amount < 0 ? 'money-out' : ''">{{ formatMoney(row.amount) }}</b></template>
@@ -239,7 +233,6 @@ onMounted(() => {
             <div class="pane-title">贷款明细</div>
             <div class="pane-table">
               <el-table :data="loanPageRows" size="small" height="100%" :row-class-name="() => 'tall-row'" empty-text="暂无贷款记录">
-                <el-table-column type="index" :index="indexOf(loanPage)" label="#" width="36" />
                 <el-table-column prop="name" label="贷款对象" show-overflow-tooltip />
                 <el-table-column label="金额" width="132">
                   <template #default="{ row }"><b :class="row.amount < 0 ? 'money-out' : ''">{{ formatMoney(row.amount) }}</b></template>

@@ -1,17 +1,18 @@
-﻿import ExcelJS from 'exceljs';
+import ExcelJS from 'exceljs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { buildApp, type BuiltApp } from './app';
+import { buildTestApp, type TestApp } from './testing/app';
+import { sql } from './testing/sql';
 
 /**
  * 批次存档：手动挑选批次进入存档，存档时校验批次下所有项目「企信收到钱 / 支付下家 / 支付陈沛」全为是（安徽铁通只要求企信收到钱）；
  * 存档批次整批只读（批次、合同、项目、文件、Excel 导入），取消存档后恢复可编辑。
  */
-let ctx: BuiltApp;
+let ctx: TestApp;
 beforeEach(async () => {
-  ctx = await buildApp({ host: '127.0.0.1', port: 0, dbPath: ':memory:', deviceId: 'test' });
+  ctx = await buildTestApp();
 });
 afterEach(async () => {
-  await ctx.app.close();
+  await ctx.dispose();
 });
 
 const post = (url: string, payload: unknown = {}) => ctx.app.inject({ method: 'POST', url, payload: payload as object });
@@ -93,7 +94,7 @@ describe('存档：挑选批次 + 校验', () => {
     expect(await sealed(true)).toEqual([1]);
     expect(((await get('/api/batches')) as unknown[]).length).toBe(2); // 省略 = 全部
     expect((await ctx.app.inject({ url: '/api/batches?sealed=maybe' })).statusCode).toBe(400);
-    expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='batch' AND action='seal'").get()).toEqual({ n: 1 });
+    expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='batch' AND action='seal'").get()).toEqual({ n: 1 });
   });
 
   it('校验：批次下有项目三项没走完 -> 409 拒绝并指出是哪个项目、缺哪一步；批次保持未存档', async () => {
@@ -333,8 +334,8 @@ describe('存档批次整批只读', () => {
       (await ctx.app.inject({ method: 'POST', url: '/api/projects/import/preview', ...multipart(await projectXlsx(rows)) })).json() as {
         errors: Array<{ row: number; message: string }>;
       };
-    const projectCount = () => (ctx.db.prepare('SELECT COUNT(*) AS n FROM project').get() as { n: number }).n;
-    const before = projectCount();
+    const projectCount = async () => ((await sql(ctx.db, 'SELECT COUNT(*) AS n FROM project').get()) as { n: number }).n;
+    const before = await projectCount();
 
     const rows = [
       ['', '', '天水', '正常新项目', 100], // 第 3 行：没有合同，合法
@@ -350,7 +351,7 @@ describe('存档批次整批只读', () => {
     const res = await commit(rows);
     expect(res.statusCode).toBe(422);
     expect(res.json()).toMatchObject({ code: 'IMPORT_INVALID' });
-    expect(projectCount()).toBe(before); // 合法的第 3 行也没入库
+    expect(await projectCount()).toBe(before); // 合法的第 3 行也没入库
     expect(await get(`/api/projects/${s.projectIds[0]}`)).toMatchObject({ contractPrice: 1000 });
 
     // 导入到别的批次 / 没有合同的行不受影响
@@ -373,7 +374,7 @@ describe('取消存档', () => {
     expect((await patch(`/api/batches/${s.batchId}`, { batchNo: 50, note: '取消后可改' })).statusCode).toBe(200);
     const p = await get(`/api/projects/${s.projectIds[0]}`);
     expect((await patch(`/api/projects/${s.projectIds[0]}`, { ...p, region: '改区域' })).statusCode).toBe(200);
-    expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='batch' AND action='unseal'").get()).toEqual({ n: 1 });
+    expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='batch' AND action='unseal'").get()).toEqual({ n: 1 });
     expect((await post('/api/batches/nope/unseal')).statusCode).toBe(404);
   });
 

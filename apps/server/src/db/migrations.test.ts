@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   assertCompatible,
   describeDatabaseError,
@@ -8,21 +8,15 @@ import {
   toPgSql
 } from './database';
 import { migrations } from './migrations';
-import { createTestDb, stopTestPg, type TestDb } from '../testing/pg';
+import { createTestDb, type TestDb } from '../testing/pg';
 
 const NOW = '2026-01-01T00:00:00Z';
 let t: TestDb | undefined;
 
-beforeAll(async () => {
-  // 预热：第一次会启动嵌入式 PG（约几秒）
-  const warm = await createTestDb();
-  await warm.dispose();
-}, 120_000);
 afterEach(async () => {
   await t?.dispose();
   t = undefined;
 });
-afterAll(stopTestPg);
 
 describe('toPgSql 占位符转换', () => {
   it('? 依次换成 $1、$2…，字符串字面量里的 ? 保持不变', () => {

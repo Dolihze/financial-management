@@ -1,19 +1,20 @@
-﻿import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { buildApp, type BuiltApp } from './app';
+import { buildTestApp, type TestApp } from './testing/app';
+import { sql } from './testing/sql';
 import { sanitizeFileName } from './services/attachmentService';
 
-let ctx: BuiltApp;
+let ctx: TestApp;
 let dir: string;
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'fm-att-test-'));
-  ctx = await buildApp({ host: '127.0.0.1', port: 0, dbPath: ':memory:', deviceId: 'test', attachmentsDir: dir });
+  ctx = await buildTestApp({ attachmentsDir: dir });
 });
 afterEach(async () => {
-  await ctx.app.close();
+  await ctx.dispose();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -62,7 +63,7 @@ describe('流水附件（图片/文件）', () => {
 
     const list = (await ctx.app.inject({ url: '/api/transactions' })).json() as { items: Array<{ attachments: Array<{ fileName: string }> }> };
     expect(list.items[0]!.attachments.map((a) => a.fileName)).toEqual(['发票.png']);
-    expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='tx' AND action='attach' AND entity_id=?").get(id)).toEqual({ n: 1 });
+    expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='tx' AND action='attach' AND entity_id=?").get(id)).toEqual({ n: 1 });
   });
 
   it('多个文件按上传顺序排列；PDF 和其他类型文件也可上传', async () => {
@@ -112,7 +113,7 @@ describe('流水附件（图片/文件）', () => {
     const big = await upload(id, Buffer.alloc(20 * 1024 * 1024 + 1, 1), 'big.bin', 'application/octet-stream');
     expect(big.statusCode).toBe(413);
     expect(readdirSync(dir)).toHaveLength(0);
-    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM tx_attachment').get()).toEqual({ n: 0 });
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx_attachment').get()).toEqual({ n: 0 });
   });
 
   it('一笔流水最多 20 个文件', async () => {
@@ -138,9 +139,9 @@ describe('流水附件（图片/文件）', () => {
     expect(list.map((x) => x.id)).toEqual([b.id]);
     expect((await ctx.app.inject({ url: `/api/attachments/${a.id}/file` })).statusCode).toBe(404);
 
-    expect(ctx.db.prepare('SELECT deleted_at IS NOT NULL AS d FROM tx_attachment WHERE id = ?').get(a.id)).toEqual({ d: 1 });
+    expect(await sql(ctx.db, 'SELECT deleted_at IS NOT NULL AS d FROM tx_attachment WHERE id = ?').get(a.id)).toEqual({ d: true });
     expect(readdirSync(dir)).toHaveLength(2);
-    expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='tx' AND action='detach' AND entity_id=?").get(id)).toEqual({ n: 1 });
+    expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='tx' AND action='detach' AND entity_id=?").get(id)).toEqual({ n: 1 });
 
     expect((await post(`/api/attachments/${a.id}/remove`, {})).statusCode).toBe(404);
     expect((await post('/api/attachments/nope/remove', {})).statusCode).toBe(404);
@@ -179,11 +180,11 @@ describe('流水附件（图片/文件）', () => {
     expect(readdirSync(dir)).toHaveLength(3);
 
     expect((await ctx.app.inject({ method: 'DELETE', url: `/api/transactions/${id}` })).statusCode).toBe(200);
-    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM tx_attachment WHERE tx_id = ?').get(id)).toEqual({ n: 0 });
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx_attachment WHERE tx_id = ?').get(id)).toEqual({ n: 0 });
     expect(readdirSync(dir)).toHaveLength(1);
     expect((await ctx.app.inject({ url: `/api/attachments/${a.id}/file` })).statusCode).toBe(404);
     expect((await ctx.app.inject({ url: `/api/attachments/${keep.id}/file` })).statusCode).toBe(200);
-    expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='tx' AND action='delete' AND entity_id=?").get(id)).toEqual({ n: 1 });
+    expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='tx' AND action='delete' AND entity_id=?").get(id)).toEqual({ n: 1 });
   });
 
   it('文件丢失时下载返回 404 FILE_MISSING', async () => {
@@ -226,7 +227,7 @@ describe('批次附件（相关文件）', () => {
     expect(list.find((b) => b.id === id)!.attachments.map((a) => a.fileName)).toEqual(['合同.pdf', '明细.csv']);
     const one = (await ctx.app.inject({ url: `/api/batches/${id}/attachments` })).json() as Array<{ fileName: string }>;
     expect(one.map((a) => a.fileName)).toEqual(['合同.pdf', '明细.csv']);
-    expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='batch' AND action='attach' AND entity_id=?").get(id)).toEqual({ n: 2 });
+    expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='batch' AND action='attach' AND entity_id=?").get(id)).toEqual({ n: 2 });
   });
 
   it('下载：内容一致；PDF 内联，HTML 强制下载；带 nosniff；不存在 404；文件丢失 FILE_MISSING', async () => {
@@ -258,7 +259,7 @@ describe('批次附件（相关文件）', () => {
     const big = await uploadBatch(id, Buffer.alloc(20 * 1024 * 1024 + 1, 1), 'big.bin', 'application/octet-stream');
     expect(big.statusCode).toBe(413);
     expect(readdirSync(dir)).toHaveLength(0);
-    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM batch_attachment').get()).toEqual({ n: 0 });
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM batch_attachment').get()).toEqual({ n: 0 });
 
     for (let i = 0; i < 20; i++) expect((await uploadBatch(id, Buffer.from(String(i)), `${i}.txt`, 'text/plain')).statusCode).toBe(201);
     const over = await uploadBatch(id, Buffer.from('x'), 'over.txt', 'text/plain');
@@ -282,9 +283,9 @@ describe('批次附件（相关文件）', () => {
     expect((await ctx.app.inject({ url: `/api/batch-attachments/${a.id}/file` })).statusCode).toBe(404);
 
     // 不物理删除：行和磁盘文件都还在
-    expect(ctx.db.prepare('SELECT deleted_at IS NOT NULL AS d FROM batch_attachment WHERE id = ?').get(a.id)).toEqual({ d: 1 });
+    expect(await sql(ctx.db, 'SELECT deleted_at IS NOT NULL AS d FROM batch_attachment WHERE id = ?').get(a.id)).toEqual({ d: true });
     expect(readdirSync(dir)).toHaveLength(2);
-    expect(ctx.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE entity='batch' AND action='detach' AND entity_id=?").get(id)).toEqual({ n: 1 });
+    expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM audit_log WHERE entity='batch' AND action='detach' AND entity_id=?").get(id)).toEqual({ n: 1 });
 
     expect((await post(`/api/batch-attachments/${a.id}/remove`, {})).statusCode).toBe(404);
     expect((await post('/api/batch-attachments/nope/remove', {})).statusCode).toBe(404);
@@ -303,7 +304,7 @@ describe('批次附件（相关文件）', () => {
     const id = await makeBatch();
     const a = (await uploadBatch(id, Buffer.from('hello'), 'a.txt', 'text/plain')).json() as { id: string };
     expect((await post(`/api/batches/${id}/archive`, {})).statusCode).toBe(200);
-    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM batch_attachment WHERE id = ?').get(a.id)).toEqual({ n: 1 });
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM batch_attachment WHERE id = ?').get(a.id)).toEqual({ n: 1 });
     expect((await ctx.app.inject({ url: `/api/batch-attachments/${a.id}/file` })).statusCode).toBe(200);
   });
 });

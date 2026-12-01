@@ -25,12 +25,6 @@ async function main(): Promise<void> {
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
-  // Tauri 在关闭窗口时会关闭 sidecar 的 stdin；监听到即退出，避免残留后台进程
-  if (process.env.FM_EXIT_ON_STDIN_CLOSE === '1') {
-    process.stdin.resume();
-    process.stdin.on('end', () => void shutdown('stdin-closed'));
-  }
-
   await app.listen({ host: config.host, port: config.port });
   app.log.info(`数据库: ${redactUrl(config.databaseUrl)}`);
   app.log.info(config.blobStore ? '附件存储: 对象存储（OSS / S3 兼容）' : '附件存储: 本地目录（多实例部署前必须改用对象存储）');

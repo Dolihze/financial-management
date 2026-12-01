@@ -1,10 +1,10 @@
 # 财务管理（Financial Management）
 
-公司财务桌面软件。目标：记账、Excel 导入、公司账目总览、公司余额，并能追踪**每一笔钱在哪个账户**。
+公司财务管理系统（Web + 桌面端，多用户同时登录，服务端部署在云上）。目标：记账、Excel 导入、公司账目总览、公司余额，并能追踪**每一笔钱在哪个账户**。
 
 **技术栈**：Tauri 2 + Vue 3 + Element Plus + Pinia ｜ 后端 Node.js (Fastify) + PostgreSQL ｜ npm workspaces monorepo
 
-> **多用户改造进度**：第一期（SQLite → PostgreSQL）、第二期（用户 / 角色 / 登录、审计记录操作人、乐观锁）、第三期（附件对象存储、后端容器化）已完成；前端远程模式 / 上线加固分别在第四、五期，见文末路线图。**当前 CORS 仍未收紧，不要直接暴露到公网。**
+> **多用户改造进度**：第一期（SQLite → PostgreSQL）、第二期（用户 / 角色 / 登录、审计记录操作人、乐观锁）、第三期（附件对象存储、后端容器化）、第四期（Web 与桌面端都改为连接远程服务器）已完成；上线加固在第五期，见文末路线图。**当前 CORS 仍未收紧，不要直接暴露到公网。**
 
 ## 目录结构
 
@@ -16,33 +16,31 @@ financial-management/
 │  ├─ src/services/        业务逻辑（账户/分类/交易/导入/总览），全部异步
 │  ├─ src/routes/          HTTP 路由 + zod 校验
 │  ├─ src/testing/         测试基础设施（共享嵌入式 PG、每个用例独立 schema、并发竞态钩子）
-│  └─ scripts/             bundle.mjs 打包 / dev-server.ts、dev-pg.ts 开发用本地 PG / seed.ts 演示数据
+│  └─ scripts/             bundle-docker.mjs 容器打包 / dev-server.ts、dev-pg.ts 开发用本地 PG / seed.ts 演示数据
 └─ apps/desktop/           Vue3 前端 + Tauri 壳
    ├─ src/                 views / stores / api
-   └─ src-tauri/           Rust：启动/终止后端 sidecar
+   └─ src-tauri/           Rust：窗口 + 附件「系统打开 / 另存为」（不再启动后端）
 ```
 
 ## 架构
 
 ```
-┌─────────────── Tauri 窗口 (WebView2) ───────────────┐
-│  Vue3 + Element Plus  ──HTTP──▶  127.0.0.1:<端口>   │
-└─────────────────────────────────────┬───────────────┘
-        Tauri(Rust) 启动/关闭 sidecar │  端口：开发固定 17890，发布随机
-                          ┌───────────▼───────────┐
-                          │ Node.js + Fastify      │
-                          │ pg 连接池              │
-                          └───────────┬───────────┘
-                                      │ DATABASE_URL
-                          ┌───────────▼───────────┐
-                          │ PostgreSQL             │
-                          └───────────────────────┘
+ 浏览器 (Web)  ─┐                    ┌─────────────────────────────────────────┐
+                ├─ HTTPS ──────────▶ │ Nginx（web 容器）                        │
+ Tauri 桌面端 ──┘  同一个域名         │  /      静态前端                         │
+                                      │  /api/  反向代理 ───▶ Node.js + Fastify  │
+                                      └──────────────────────────┬──────────────┘
+                                                      DATABASE_URL │   FM_OSS_*
+                                              ┌───────────────────▼──┐  ┌────────────────┐
+                                              │ PostgreSQL（云 RDS）  │  │ 阿里云 OSS 私有桶│
+                                              └──────────────────────┘  └────────────────┘
 ```
 
-- 前端只通过 `src/api/` 访问后端，**后期联网只需修改 `api/http.ts` 的 baseUrl 并加 token**，页面代码无需改动。
-- **端口**：开发版固定 `17890`（`npm run dev` 的 wait-on、后端都依赖它）；发布版由 Rust 向系统申请空闲端口，通过环境变量 `FM_PORT` 传给后端，前端用 Tauri 命令 `get_backend_url` 获取，因此不会与其它软件抢端口。
-- 后端默认只监听 `127.0.0.1`；上线部署（容器 / 云服务器）通过环境变量 `FM_HOST=0.0.0.0` 对外监听，并必须置于 HTTPS 反向代理之后、设 `FM_COOKIE_SECURE=1`（CORS 白名单、限流见第五期，**当前 CORS 仍是任意来源，不要直接暴露到公网**）。
-- **数据库**：PostgreSQL，连接串来自环境变量 `DATABASE_URL`（`postgres://用户:密码@主机:5432/库名`），缺失或格式错误后端拒绝启动。
+- 桌面端（Tauri）和 Web 是**同一套前端**，都是纯客户端，只通过 `src/api/` 访问后端；桌面壳不再随包启动后端（原 sidecar、Job Object、随机端口、后端日志均已移除），只保留窗口与附件「用系统程序打开 / 另存为」。
+- **服务器地址**（`src/api/serverUrl.ts`，按优先级）：① 桌面端用户保存的地址（登录页底部「服务器」可改，仅 Tauri，存本机 localStorage）② 构建时 `VITE_API_BASE`（桌面安装包的默认服务器）③ 开发环境固定 `http://127.0.0.1:17890` ④ Web 生产版：**同源**（空串，由 Nginx 把 `/api` 转给后端）。**桌面生产版没有任何地址时不会回退到本机**，而是停在「尚未配置服务器」让用户填写。用户填写的地址只接受 `https://`（本机地址除外）且不带路径。
+- **Web 与 API 同域**：静态站与 `/api` 在同一个域名下（`Dockerfile.web` + `deploy/nginx.conf.template`），所以 Web 不需要 CORS，refresh Cookie 的 `SameSite=Strict` 照常可用。桌面端跨源访问同一个 API 域名（Tauri 的 Origin 是 `http://tauri.localhost`），**第五期收紧 CORS 白名单时必须放行它和 Web 域名**。
+- **开发版端口**：后端固定 `17890`（`npm run dev` 的 wait-on 依赖它），前端 `1420`。
+- 后端默认只监听 `127.0.0.1`；容器 / 云服务器部署通过环境变量 `FM_HOST=0.0.0.0` 对外监听，并必须置于 HTTPS 反向代理之后、设 `FM_COOKIE_SECURE=1`；在反向代理后面还要设 `FM_TRUST_PROXY=1`（让后端取到真实客户端 IP；**没有代理时必须保持关闭**）。CORS 白名单、限流见第五期，**当前 CORS 仍是任意来源，不要直接暴露到公网**。- **数据库**：PostgreSQL，连接串来自环境变量 `DATABASE_URL`（`postgres://用户:密码@主机:5432/库名`），缺失或格式错误后端拒绝启动。
   - 开发：`npm run dev` 自动在本机拉起**嵌入式 PostgreSQL**（`embedded-postgres`，npm 安装即可，不用单独装 PG），监听 `127.0.0.1:54329`，数据在 `%APPDATA%\financial-management\pgdata`（重启后保留），里面有开发库 `financial_management` 和演示库 `financial_management_demo` 两个互不影响的库。若设置了 `DATABASE_URL`，开发脚本就直接用它、不再启动嵌入式 PG。
   - 生产：连接托管的 PostgreSQL（如阿里云 RDS / 腾讯云 PostgreSQL），由云厂商负责备份与高可用。
 - **附件（流水 / 批次的相关文件）**：库里只存元数据与 `stored_name`（对象键），文件本体经 `BlobStore` 抽象（`services/blobStore.ts`）读写：
@@ -54,7 +52,7 @@ financial-management/
 
 - **角色**：只有两个——**管理员**（`admin`：全部业务功能 + 用户管理 + 操作日志）与**会计**（`accountant`：全部业务功能，不能管理用户、不能看操作日志）。角色到权限点的映射只在 `@fm/shared` 的 `ROLE_PERMISSIONS` 一处。
 - **登录**：用户名 + 密码（Node 内置 scrypt 哈希，≥8 位且含字母和数字）；连续输错 5 次锁 15 分钟；同一账号最多 5 个在线会话，超出挤掉最早的。
-- **令牌**：access token（JWT，15 分钟，仅内存）+ refresh token（30 天，每次刷新轮换，库里只存哈希；旧 token 重放 = 整条会话作废）。Web 端 refresh 放 `HttpOnly` Cookie，桌面端登录时声明 `returnRefreshToken` 在响应体里取。停用用户 / 改角色 / 改密码 / 登出会让登录**立即**失效（每个请求都校验会话）。
+- **令牌**：access token（JWT，15 分钟，仅内存）+ refresh token（30 天，每次刷新轮换，库里只存哈希；旧 token 重放 = 整条会话作废）。refresh token **二选一交付**：Web 只放 `HttpOnly` Cookie（响应体里没有）；桌面端登录时声明 `returnRefreshToken`，只在响应体里取、由前端存本机 localStorage，**后端不再给桌面端下发 Cookie**。停用用户 / 改角色 / 改密码 / 登出会让登录**立即**失效（每个请求都校验会话）。
 - **首个管理员**：后端启动时若用户表为空，用环境变量 `FM_BOOTSTRAP_ADMIN_USER` / `FM_BOOTSTRAP_ADMIN_PASSWORD` 创建一次；`FM_JWT_SECRET`（≥32 字节随机串）必须配置，缺失或太短后端拒绝启动。开发环境（`npm run dev`）自动注入开发密钥并创建 `admin` / `Admin12345`。
 - **审计**：每次写操作记录操作人（`audit_log.actor_id / actor_name`），管理员可在「设置 → 操作日志」查看。
 - **乐观锁**：所有修改 / 归档 / 删除请求都必须带打开页面时拿到的 `version`（PATCH 与 POST 的请求体里，DELETE 在查询参数 `?version=N`），缺失 400；别人先改过则 409 `VERSION_CONFLICT`，前端提示并刷新。
@@ -64,11 +62,12 @@ financial-management/
 
 ```powershell
 copy .env.example .env          # 填写 DATABASE_URL / FM_JWT_SECRET / FM_OSS_* 等
-docker compose up -d --build    # 构建镜像并启动后端（默认只绑定 127.0.0.1:17890）
+docker compose up -d --build    # 构建并启动 后端 + web（Nginx）；访问 http://127.0.0.1:8080，后端不映射宿主机端口
 # 本地联调（不连云，额外起 PostgreSQL + MinIO）：docker compose --profile local up -d --build，.env 填法见 docker-compose.yml 顶部注释
 ```
 
-- **镜像**：多阶段构建，`npm run bundle:docker -w @fm/server` 把后端打成单个纯 JS 的 `server.cjs`（不依赖 Rust / Tauri），运行镜像 `node:24-slim`、非 root、`HEALTHCHECK` 探活 `/api/health`。
+- **Web 镜像**（`Dockerfile.web`）：构建前端静态站，Nginx 在同一域名下托管并把 `/api/` 反代给后端（上传限制与后端 20MB 对齐，`assets` 长缓存、`index.html` 不缓存）。上线时在它前面加 HTTPS（云负载均衡或外层 Nginx / Caddy，第五期）。
+- **后端镜像**（`Dockerfile`）：多阶段构建，`npm run bundle:docker -w @fm/server` 把后端打成单个纯 JS 的 `server.cjs`（不依赖 Rust / Tauri），运行镜像 `node:24-slim`、非 root、`HEALTHCHECK` 探活 `/api/health`。
 - **环境变量**：
 
   | 变量 | 必填 | 说明 |
@@ -81,6 +80,7 @@ docker compose up -d --build    # 构建镜像并启动后端（默认只绑定 
   | `FM_OSS_PREFIX` | 否 | 对象键前缀（如 `fm-prod/`），一个桶多环境 |
   | `FM_OSS_FORCE_PATH_STYLE` | 否 | 路径风格寻址，`1` 启用；阿里云 OSS 不要设，MinIO 联调设 `1` |
   | `FM_COOKIE_SECURE` | 上线时 | 有 HTTPS 之后设 `1` |
+  | `FM_TRUST_PROXY` | 在反向代理后面时 | 设 `1` 才采信 `X-Forwarded-*`（compose 里已为后端开启）；无代理时保持关闭 |
 
 - **OSS 桶要求**：私有读写；开启服务端加密（SSE-OSS）；建议开启版本控制 / 防误删；使用 RAM 子账号，只授予该桶的 `oss:PutObject`、`oss:GetObject`、`oss:DeleteObject`（以及按前缀限定的资源范围），不要用主账号密钥。
 - **尚未做（第五期）**：HTTPS 反向代理、CORS 白名单、登录限流、监控与备份恢复演练。在此之前不要把端口直接暴露到公网。
@@ -98,7 +98,7 @@ docker compose up -d --build    # 构建镜像并启动后端（默认只绑定 
 ## 环境要求
 
 - Node.js >= 22.5（当前开发用 24）
-- Rust 工具链（stable）+ Windows 的 WebView2、MSVC Build Tools（Tauri 前置条件见 <https://v2.tauri.app/start/prerequisites/>）
+- 只开发 / 部署 Web 与后端：不需要 Rust。构建桌面端才需要 Rust 工具链（stable）+ Windows 的 WebView2、MSVC Build Tools（Tauri 前置条件见 <https://v2.tauri.app/start/prerequisites/>）
 
 ## 常用命令
 
@@ -107,7 +107,7 @@ npm install                  # 安装依赖
 npm test                     # 共享包 + 后端测试
 npm run typecheck            # 全部类型检查
 
-# 开发：一条命令同时启动 本地 PostgreSQL + 后端 + 前端(vite) + Tauri 桌面窗口
+# 开发：一条命令同时启动 本地 PostgreSQL + 后端(127.0.0.1:17890) + 前端(vite) + Tauri 桌面窗口（开发时桌面端连本机后端）
 npm run dev
 # 关闭桌面窗口 或 Ctrl+C，全部会一起退出（嵌入式 PG 若是本次拉起的也一并停止）
 # 单独启动某一部分（调试用）：
@@ -125,30 +125,18 @@ npm run seed -w @fm/server                # 演示库已有数据则报错，不
 npm run seed -w @fm/server -- --reset
 # seed 只允许写本机、库名含 demo / test 的数据库，拒绝开发库与任何远程库
 
-# 打包发布（一条命令，产物在 apps/desktop/src-tauri/target/release/bundle/nsis/）
-npm run package
-# 等价于分步执行：
-#   npm run bundle -w @fm/server   先打包后端（esbuild 单文件 server.cjs，已无原生模块；容器镜像用 npm run bundle:docker -w @fm/server）
-#   npm run tauri:build            生成 NSIS 安装包
-# 注意：发布版 sidecar 需要环境变量 FM_DATABASE_URL（PostgreSQL 连接串）才能启动后端；
-#       这只是过渡期做法，多用户上线后桌面端改为连接远程服务器、不再随包启动后端（改造计划第四期）。
+# 桌面安装包（产物在 apps/desktop/src-tauri/target/release/bundle/nsis/）
+npm run package                  # = tauri build，不再打包后端 / Node 运行时
+# 安装包默认连哪台服务器由构建时的 VITE_API_BASE 决定，例如（PowerShell）：
+#   $env:VITE_API_BASE = "https://fm.example.com"; npm run package
+# 没设置时，安装后第一次启动会提示用户填写服务器地址；登录页底部「服务器」可随时切换。
+# Web 版：npm run build:web（不设 VITE_API_BASE = 同源，需要由同域反向代理转发 /api，见「部署」一节的 Dockerfile.web）
 ```
 
 > 测试：`npm test` 会通过 vitest 的 `globalSetup` 在本机自动启动一个**临时**嵌入式 PG（随机端口，跑完删除），每个用例使用独立 schema，互不干扰，不影响开发库。也可设置 `TEST_DATABASE_URL` 指向自备的 PG（CI 用）。首次运行要初始化数据库，多等几秒。
 >
 > `npm run dev` 的启动顺序：先起本地 PG 与后端 → 等 `/api/health` 就绪（首次要初始化 PG，最长等 120 秒）→ 再起 Tauri（其 `beforeDevCommand` 会启动 vite）。
-> `tauri dev` 为 debug 构建，Rust 侧**不会**启动 sidecar，只会探测 `npm run dev` 启动的后端是否就绪；`tauri build`（release）才会启动随包分发的后端。
-> 开发版端口 17890（后端）/ 1420（前端）被占用时会启动失败，请先关掉旧的开发进程；发布版不受影响（端口随机）。
-
-### 进程生命周期（`src-tauri/src/lib.rs`）
-
-- **Job Object（Windows）**：应用启动时把自己放入带 `KILL_ON_JOB_CLOSE` 的 Job，派生的后端 sidecar 自动继承。应用无论正常退出、崩溃、被任务管理器强杀还是被 `tauri dev` 重编译杀掉，系统都会一并终止后端，不会残留进程占用端口。
-- **随机端口（发布版）**：`pick_port()` 绑定 `127.0.0.1:0` 取空闲端口，窗口创建前就已确定；开发版固定 `DEV_BACKEND_PORT = 17890`。
-- **就绪通知**：Rust 后台线程每 100ms 探测端口（最长 60 秒），不阻塞窗口创建；就绪后先写状态再发 `backend-ready` 事件（payload 为 bool）。前端 `api/backend.ts` 监听事件，并用 `is_backend_ready` 命令补查，防止错过事件。窗口因此立即出现，等待期间显示"正在启动本地服务"。
-- **启动流程**（`App.vue`）：`get_backend_url` 取地址 → 等 `backend-ready` → `/api/health` 短重试确认 HTTP 层可用 → 加载数据。失败时界面显示真实原因而非固定文案。
-- **后端日志（发布版）**：sidecar 的输出和启动步骤（数据目录、脚本路径、端口、退出码）写入 `<数据目录>/logs/backend.log`（Windows：`%APPDATA%\com.company.financial-management\logs\`），超过 2MB 在下次启动时轮转为 `backend.old.log`。启动失败（脚本缺失、进程提前退出、端口连不上等）时 Rust 立即记录原因并通知前端，不再傻等 60 秒；失败页会显示真实原因、日志路径和「打开日志位置」按钮。排查用户现场问题时让对方发这个日志文件即可。
-- **双重保障**：除 Job Object 外，正常退出时仍主动 `kill`，且后端监听 stdin 关闭自行退出（`FM_EXIT_ON_STDIN_CLOSE=1`）。
-- **注意**：Windows 下 Tauri 的 `resource_dir()` 返回 `\\?\E:\...` 扩展路径，Node 无法解析（报 `EISDIR: lstat 'E:'`），传给后端前必须经 `to_plain_path()` 去掉前缀。
+> 开发版端口 17890（后端）/ 1420（前端）被占用时会启动失败，请先关掉旧的开发进程。
 
 ## API 概览
 
@@ -207,7 +195,7 @@ npm run package
 - [x] **多用户改造·第一期：数据层迁移到 PostgreSQL**（异步数据层、事务内行锁 / 咨询锁 / 唯一索引防并发、并发测试，见 `src/concurrency.test.ts`）
 - [x] **多用户改造·第二期：用户 / 角色（管理员、会计）/ 登录（JWT access + refresh 轮换）、审计记录操作人、乐观锁**（`version` 列，请求体带 version，冲突 409 `VERSION_CONFLICT`），前端有登录页、用户管理、操作日志
 - [x] **多用户改造·第三期：附件改对象存储（阿里云 OSS，私有桶，后端中转上传 / 代理下载）、后端容器化（Dockerfile + 示例 compose）**；真实上云（建桶、RAM 账号、RDS、容器运行环境）由运维按「部署」一节操作
-- [ ] 第四期：前端登录页，Web 与 Tauri 远程模式（桌面壳不再随包启动后端）
+- [x] **多用户改造·第四期：Web 与 Tauri 远程模式**——前端是纯客户端（服务器地址可配置，桌面端可在登录页切换）；桌面壳移除随包后端；Web 静态站 + Nginx 与 API 同域部署（`Dockerfile.web`）；refresh token 二选一交付；`FM_TRUST_PROXY`；修复模板下载 / 附件预览不带 token 的 401
 - [ ] 第五期：安全加固（HTTPS、CORS 白名单、限流）、监控告警、备份恢复演练，再正式上线
 - [ ] 对账（银行流水核对）、报表导出（Excel/PDF）
 - [ ] 手机端（uni-app / Flutter）调用同一套 API

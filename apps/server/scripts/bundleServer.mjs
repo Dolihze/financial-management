@@ -1,8 +1,7 @@
 /**
  * 后端 esbuild 打包（纯 JS，没有原生模块）：src/main.ts → <outDir>/server.cjs。
- * 被两处使用：
- *   - scripts/bundle.mjs        桌面 sidecar 打包（输出到 src-tauri/server-dist，并复制便携 Node）
- *   - scripts/bundle-docker.mjs 容器镜像打包（输出到 apps/server/dist-docker，不需要 Rust / Node 运行时拷贝）
+ * 目前由 scripts/bundle-docker.mjs 使用（容器镜像打包，输出到 apps/server/dist-docker）。
+ * 桌面端不再随包带后端，原来的 sidecar 打包（bundle.mjs）已移除。
  *
  * pg 是纯 JS 实现；可选的 pg-native 绑定不使用，标为 external 避免打包报错。
  * embedded-postgres 只在开发 / 测试里通过动态 import 使用（src/db/embedded.ts），生产入口 main.ts 不会引用到它。

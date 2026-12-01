@@ -32,10 +32,30 @@ describe('登录与令牌', () => {
     expect(JSON.stringify(body)).not.toMatch(/scrypt|password/i);
   });
 
-  it('桌面端声明 returnRefreshToken 时，refresh token 才出现在响应体里', async () => {
+  it('桌面端声明 returnRefreshToken 时，refresh token 只出现在响应体里，不再下发 Cookie（二选一）', async () => {
     await ctx.loginAs('accountant', 'zhang');
     const res = await login('zhang', TEST_PASSWORD, { returnRefreshToken: true });
-    expect(typeof res.json().refreshToken).toBe('string');
+    const token = res.json().refreshToken as string;
+    expect(typeof token).toBe('string');
+    // 没有带值的 Set-Cookie（只可能是清除残留旧 Cookie 的空值）
+    expect(cookieOf(res) ?? '').toBe('');
+
+    // 桌面端把 token 放请求体刷新：同样只在响应体里拿到新 token，没有 Cookie
+    const refreshed = await anon({ method: 'POST', url: '/api/auth/refresh', payload: { refreshToken: token } });
+    expect(refreshed.statusCode).toBe(200);
+    expect(typeof refreshed.json().refreshToken).toBe('string');
+    expect(refreshed.json().refreshToken).not.toBe(token); // 轮换
+    expect(cookieOf(refreshed) ?? '').toBe('');
+  });
+
+  it('Web（不声明 returnRefreshToken）：只下发 Cookie，响应体里没有 refresh token', async () => {
+    await ctx.loginAs('accountant', 'zhang');
+    const res = await login('zhang');
+    expect(res.json().refreshToken).toBeUndefined();
+    expect(cookieOf(res)).toBeTruthy();
+    const refreshed = await anon({ method: 'POST', url: '/api/auth/refresh', payload: {}, cookies: { fm_refresh: cookieOf(res)! } });
+    expect(refreshed.json().refreshToken).toBeUndefined();
+    expect(cookieOf(refreshed)).toBeTruthy();
   });
 
   it('用户名不区分大小写；错误密码与不存在的用户返回同样的 401（不泄露用户名是否存在）', async () => {
@@ -235,7 +255,7 @@ describe('用户管理', () => {
 
   it('改角色：该用户的所有会话立即下线（refresh 也失效），必须重新登录才拿到新角色的权限', async () => {
     const acc = await ctx.loginAs('accountant', 'kuaiji');
-    const refreshToken = cookieOf(await login('kuaiji', TEST_PASSWORD, { returnRefreshToken: true })) ?? '';
+    const refreshToken = (await login('kuaiji', TEST_PASSWORD, { returnRefreshToken: true })).json().refreshToken as string;
     const list = (await ctx.injectAs(ctx.adminToken, { url: '/api/users' })).json() as Array<{ id: string; username: string; version: number }>;
     const u = list.find((x) => x.username === 'kuaiji')!;
     const res = await ctx.injectAs(ctx.adminToken, { method: 'PATCH', url: `/api/users/${u.id}`, payload: { version: u.version, role: 'admin' } });

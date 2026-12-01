@@ -39,6 +39,7 @@ export async function buildTestApp(opts: { attachmentsDir?: string; blobStore?: 
       databaseUrl: t.url,
       jwtSecret: DEV_JWT_SECRET,
       secureCookie: false,
+      trustProxy: false,
       ...(opts.attachmentsDir ? { attachmentsDir: opts.attachmentsDir } : {}),
       ...(opts.blobStore ? { blobStore: opts.blobStore } : {})
     },

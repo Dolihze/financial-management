@@ -85,7 +85,7 @@ export async function buildApp(
   // 用户表为空时，用环境变量里的账号创建第一个管理员（之后不再读取）
   await services.auth.bootstrapAdmin(config.bootstrapAdmin?.username, config.bootstrapAdmin?.password);
 
-  const app = Fastify({ logger: opts.logger ?? false });
+  const app = Fastify({ logger: opts.logger ?? false, trustProxy: config.trustProxy });
 
   // Tauri WebView 的 Origin 为 tauri://localhost 或 http://tauri.localhost，开发时为 vite 端口
   await app.register(cors, { origin: true, credentials: true });

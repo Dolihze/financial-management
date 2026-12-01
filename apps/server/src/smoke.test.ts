@@ -16,7 +16,7 @@ beforeAll(async () => {
   t = await createTestDb();
   const built = await buildApp(
     {
-      host: '127.0.0.1', port: 0, databaseUrl: t.url, jwtSecret: DEV_JWT_SECRET, secureCookie: false,
+      host: '127.0.0.1', port: 0, databaseUrl: t.url, jwtSecret: DEV_JWT_SECRET, secureCookie: false, trustProxy: false,
       bootstrapAdmin: { username: 'boss', password: 'Boss123456' }
     },
     { db: t.db }

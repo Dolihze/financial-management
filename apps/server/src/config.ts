@@ -21,6 +21,11 @@ export interface AppConfig {
   /** 刷新令牌 Cookie 是否带 Secure：HTTPS 部署必须为 true（FM_COOKIE_SECURE=1）；本机 http 开发为 false */
   secureCookie: boolean;
   /**
+   * 是否信任反向代理传来的 X-Forwarded-* 头（FM_TRUST_PROXY=1）。部署在 Nginx / 负载均衡后面时开启，
+   * 这样 req.ip / 协议才是真实客户端的；**没有反向代理时必须保持关闭**，否则任何客户端都能伪造来源 IP。
+   */
+  trustProxy: boolean;
+  /**
    * 附件文件的存储实现（本地目录或 OSS 等对象存储）。显式传入时优先（测试注入用）；
    * 否则由 buildApp 按 attachmentsDir / defaultAttachmentsDir() 创建本地目录存储。
    */
@@ -164,6 +169,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     jwtSecret: overrides.jwtSecret ?? validateJwtSecret(process.env.FM_JWT_SECRET), // 校验规则只在 auth/tokens.ts 一处
     ...bootstrapFromEnv(),
     secureCookie: process.env.FM_COOKIE_SECURE === '1',
+    trustProxy: process.env.FM_TRUST_PROXY === '1',
     ...(storage.kind === 'oss' ? { blobStore: new S3BlobStore(storage.options) } : {}),
     ...overrides
   };

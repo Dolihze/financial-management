@@ -62,10 +62,19 @@ export function registerAuthRoutes(app: FastifyInstance, auth: AuthService, opts
     });
   const clearRefreshCookie = (reply: FastifyReply) => reply.clearCookie(REFRESH_COOKIE, { path: COOKIE_PATH });
 
-  /** 响应体：默认不带 refresh token（Web 靠 HttpOnly Cookie）；桌面端声明 returnRefreshToken 才带 */
+  /**
+   * refresh token 的交付方式二选一：
+   * - Web（默认）：只放 HttpOnly Cookie，响应体里没有，JS 读不到；
+   * - 桌面端声明 returnRefreshToken：只放响应体、由客户端自己保存，**不再下发 Cookie**
+   *   （WebView 里的 Cookie 用不上，多下发一份只会扩大暴露面）；同时清掉可能残留的旧 Cookie。
+   */
   const respond = (reply: FastifyReply, tokens: Tokens, returnRefreshToken: boolean | undefined) => {
+    if (returnRefreshToken) {
+      clearRefreshCookie(reply);
+      return { ...tokens.result, refreshToken: tokens.refreshToken };
+    }
     setRefreshCookie(reply, tokens.refreshToken);
-    return { ...tokens.result, ...(returnRefreshToken ? { refreshToken: tokens.refreshToken } : {}) };
+    return tokens.result;
   };
 
   const clientOf = (req: FastifyRequest) => ({ userAgent: String(req.headers['user-agent'] ?? '') });

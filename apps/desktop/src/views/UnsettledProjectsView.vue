@@ -104,6 +104,7 @@ interface FormState {
   qxSubcontractFee: string;
   chenPei: string;
   qxProfit: string;
+  note: string;
 }
 const emptyForm = (): FormState => ({
   region: '',
@@ -112,7 +113,8 @@ const emptyForm = (): FormState => ({
   qxReceived: '0.00',
   qxSubcontractFee: '0.00',
   chenPei: '0.00',
-  qxProfit: '0.00'
+  qxProfit: '0.00',
+  note: ''
 });
 
 const dlg = reactive({ visible: false, saving: false, editing: null as Project | null });
@@ -171,7 +173,8 @@ function openEdit(p: Project) {
     qxReceived: fromCents(p.qxReceived),
     qxSubcontractFee: fromCents(p.qxSubcontractFee),
     chenPei: fromCents(p.chenPei),
-    qxProfit: fromCents(p.qxProfit)
+    qxProfit: fromCents(p.qxProfit),
+    note: p.note
   });
   dlg.visible = true;
 }
@@ -193,7 +196,8 @@ async function submit() {
     // 安徽铁通不使用这三项：表单里没有，一律按 0 提交
     qxSubcontractFee: showFull.value ? toCents(form.qxSubcontractFee.trim()) : 0,
     chenPei: showFull.value ? toCents(form.chenPei.trim()) : 0,
-    qxProfit: showFull.value ? toCents(form.qxProfit.trim()) : 0
+    qxProfit: showFull.value ? toCents(form.qxProfit.trim()) : 0,
+    note: form.note.trim()
   };
   dlg.saving = true;
   try {
@@ -202,8 +206,7 @@ async function submit() {
       await api.projects.update(dlg.editing.id, {
         ...body,
         paidSubcontractor: dlg.editing.paidSubcontractor,
-        paidChenPei: dlg.editing.paidChenPei,
-        note: dlg.editing.note
+        paidChenPei: dlg.editing.paidChenPei
       });
       ElMessage.success('已保存');
     } else {
@@ -429,6 +432,9 @@ onMounted(load);
         </el-form-item>
         <el-form-item v-if="showFull" label="企信利润" prop="qxProfit">
           <el-input v-model="form.qxProfit" class="money-input"><template #prepend>¥</template></el-input>
+        </el-form-item>
+        <el-form-item label="备注" prop="note">
+          <el-input v-model="form.note" class="name-input" type="textarea" :rows="3" maxlength="500" show-word-limit placeholder="可选" />
         </el-form-item>
       </el-form>
       <template #footer>

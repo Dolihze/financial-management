@@ -69,6 +69,26 @@ export function applyServerTimeouts(server: { headersTimeout: number; keepAliveT
   server.requestTimeout = SERVER_TIMEOUTS.requestTimeout;
 }
 
+/**
+ * 优雅关闭期间持续清理空闲的 keep-alive 连接。
+ *
+ * 只靠 Fastify 的 forceCloseConnections: 'idle' 不够：它只在 close() 被调用的那一刻关闭「当时」空闲的连接，
+ * 而在途请求结束后才变空闲的连接不会被关，close() 会一直等到 keepAliveTimeout（65 秒），超过关闭兜底与编排器的宽限期。
+ * 这里在关闭开始后每 100ms 清一次空闲连接：在途请求不受影响（仍会等它完成），完成后的连接立刻断开，close() 随即返回。
+ * 定时器 unref，不会拖住进程退出；onClose 结束后自动停止。
+ */
+export function installIdleConnectionReaper(app: FastifyInstance): void {
+  let timer: NodeJS.Timeout | undefined;
+  // preClose 在「停止接收新连接之后、等待在途请求之前」触发，正好是需要开始清理的时机
+  app.addHook('preClose', async () => {
+    timer = setInterval(() => app.server.closeIdleConnections(), 100);
+    timer.unref();
+  });
+  app.addHook('onClose', async () => {
+    if (timer) clearInterval(timer);
+  });
+}
+
 /** 生成 Fastify 构造参数（日志 / 超时 / 请求体 / 请求 ID / 代理信任） */
 export function fastifyOptions(opts: { logger: boolean; trustProxy: boolean }): FastifyServerOptions {
   return {

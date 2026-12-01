@@ -8,7 +8,7 @@ import { AuthService } from './auth/authService';
 import { installAuth } from './auth/plugin';
 import { parseJwtSecret } from './auth/tokens';
 import { corsOriginCheck, effectiveCorsOrigins } from './cors';
-import { applyServerTimeouts, fastifyOptions, installSecurityHeaders, MULTIPART_LIMITS } from './hardening';
+import { applyServerTimeouts, fastifyOptions, installIdleConnectionReaper, installSecurityHeaders, MULTIPART_LIMITS } from './hardening';
 import { openDatabase, type Db } from './db/database';
 import { registerAccountRoutes } from './routes/accounts';
 import { registerAttachmentRoutes } from './routes/attachments';
@@ -92,6 +92,7 @@ export async function buildApp(
 
   const app = Fastify(fastifyOptions({ logger: opts.logger ?? false, trustProxy: config.trustProxy }));
   applyServerTimeouts(app.server);
+  installIdleConnectionReaper(app);
   installSecurityHeaders(app);
 
   // CORS 白名单：Tauri 桌面端来源（内置）+ FM_CORS_ORIGINS；开发环境（未启用 Secure Cookie）额外放行 vite 开发服务器。

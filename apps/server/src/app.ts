@@ -8,6 +8,7 @@ import { AuthService } from './auth/authService';
 import { installAuth } from './auth/plugin';
 import { parseJwtSecret } from './auth/tokens';
 import { corsOriginCheck, effectiveCorsOrigins } from './cors';
+import { applyServerTimeouts, fastifyOptions, installSecurityHeaders, MULTIPART_LIMITS } from './hardening';
 import { openDatabase, type Db } from './db/database';
 import { registerAccountRoutes } from './routes/accounts';
 import { registerAttachmentRoutes } from './routes/attachments';
@@ -86,7 +87,9 @@ export async function buildApp(
   // 用户表为空时，用环境变量里的账号创建第一个管理员（之后不再读取）
   await services.auth.bootstrapAdmin(config.bootstrapAdmin?.username, config.bootstrapAdmin?.password);
 
-  const app = Fastify({ logger: opts.logger ?? false, trustProxy: config.trustProxy });
+  const app = Fastify(fastifyOptions({ logger: opts.logger ?? false, trustProxy: config.trustProxy }));
+  applyServerTimeouts(app.server);
+  installSecurityHeaders(app);
 
   // CORS 白名单：Tauri 桌面端来源（内置）+ FM_CORS_ORIGINS；开发环境（未启用 Secure Cookie）额外放行 vite 开发服务器。
   // 不在白名单的来源收不到任何 CORS 头，绝不反射任意来源。
@@ -99,7 +102,7 @@ export async function buildApp(
     maxAge: 600
   });
   await app.register(cookie);
-  await app.register(multipart, { limits: { fileSize: 20 * 1024 * 1024 } });
+  await app.register(multipart, { limits: MULTIPART_LIMITS });
 
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof AppError) {

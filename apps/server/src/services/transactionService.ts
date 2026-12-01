@@ -15,6 +15,7 @@ import {
   type TransactionType
 } from '@fm/shared';
 import type { Db, Queryable } from '../db/database';
+import { raceWindow } from '../testing/hooks';
 import { AppError, newId, nowIso } from '../utils';
 import { toAttachment } from './attachmentService';
 import { writeAudit } from './audit';
@@ -289,6 +290,7 @@ export class TransactionService {
       const before = await this.get(id, tx);
       await this.assertNotProjectPosting(tx, id);
       const { lines, counterpartyName, subType } = await this.prepare(tx, input);
+      await raceWindow(); // 测试用：检查已通过、尚未写入
       await tx.run(
         `UPDATE tx SET occurred_on = ?, type = ?, sub_type = ?, category_id = ?, counterparty_id = ?, counterparty = ?, note = ?,
                 updated_at = ?, version = version + 1 WHERE id = ?`,
@@ -400,6 +402,7 @@ export class TransactionService {
       const locked = await tx.get('SELECT id FROM tx WHERE id = ? FOR UPDATE', id);
       if (!locked) throw new AppError('交易不存在', 404, 'NOT_FOUND');
       await this.assertNotProjectPosting(tx, id);
+      await raceWindow(); // 测试用：检查已通过、尚未删除
       return this.removeWithinTx(tx, id);
     });
     this.deleteFiles(files);

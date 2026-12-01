@@ -1,5 +1,6 @@
 import type { Account, AccountType, ActiveAccountType } from '@fm/shared';
-import type { Db } from '../db/database';
+import type { Db, Queryable } from '../db/database';
+import { raceWindow } from '../testing/hooks';
 import { AppError, newId, nowIso } from '../utils';
 import { writeAudit } from './audit';
 
@@ -93,8 +94,8 @@ export class AccountService {
     return rows.map(toAccount);
   }
 
-  async get(id: string): Promise<Account> {
-    const row = await this.db.get<AccountRow>(`${ACCOUNT_SELECT} WHERE a.id = ?`, id);
+  async get(id: string, db: Queryable = this.db): Promise<Account> {
+    const row = await db.get<AccountRow>(`${ACCOUNT_SELECT} WHERE a.id = ?`, id);
     if (!row) throw new AppError('账户不存在', 404, 'NOT_FOUND');
     return toAccount(row);
   }
@@ -168,9 +169,14 @@ export class AccountService {
 
   /** 账户不物理删除，只归档；余额不为 0 时禁止归档，避免钱"消失" */
   async archive(id: string): Promise<Account> {
-    const acc = await this.get(id);
-    if (acc.balance !== 0) throw new AppError('账户余额不为 0，不能归档', 409, 'BALANCE_NOT_ZERO');
+    await this.get(id); // 不存在 -> 404
     await this.db.transaction(async (tx) => {
+      // 先锁住账户行（与记账时对账户的 FOR SHARE 互斥），再在同一事务里读余额并归档：
+      // 否则「读到余额为 0 → 别人同时记了一笔 → 仍然归档」会得到一个已归档却有余额的账户。
+      await tx.get('SELECT id FROM account WHERE id = ? FOR UPDATE', id);
+      const acc = await this.get(id, tx);
+      if (acc.balance !== 0) throw new AppError('账户余额不为 0，不能归档', 409, 'BALANCE_NOT_ZERO');
+      await raceWindow(); // 测试用：余额已检查、尚未归档
       await tx.run('UPDATE account SET archived = 1, updated_at = ? WHERE id = ?', nowIso(), id);
       await writeAudit(tx, this.deviceId, 'account', id, 'archive');
     });

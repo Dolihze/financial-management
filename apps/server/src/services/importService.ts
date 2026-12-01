@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import ExcelJS from 'exceljs';
 import { toCents, type CreateTransactionInput, type ImportBatch, type ImportPreviewResult, type ImportRowError } from '@fm/shared';
 import type { Db, Queryable } from '../db/database';
+import { raceWindow } from '../testing/hooks';
 import { AppError, newId, nowIso } from '../utils';
 import { writeAudit } from './audit';
 import { CategoryService } from './categoryService';
@@ -178,6 +179,7 @@ export class ImportService {
       await tx.run('SELECT pg_advisory_xact_lock(hashtext(?))', `import:${fileHash}`);
       const sameFile = await tx.get("SELECT 1 AS x FROM import_batch WHERE file_hash = ? AND status = 'committed'", fileHash);
       if (sameFile) throw new AppError('该文件已导入过，如需重新导入请先撤销原批次', 409, 'FILE_ALREADY_IMPORTED');
+      await raceWindow(); // 测试用：检查已通过、尚未写入
 
       const dupes = await this.existingFingerprints(rows.map((r) => r.fingerprint), tx);
       if (dupes.size > 0 && !opts.skipDuplicates) {
@@ -224,6 +226,7 @@ export class ImportService {
       // 锁住导入批次行并重新检查状态：避免两个并发的撤销请求重复删除
       const cur = await tx.get<{ status: string }>('SELECT status FROM import_batch WHERE id = ? FOR UPDATE', batchId);
       if (cur?.status === 'reverted') throw new AppError('该批次已撤销', 409, 'ALREADY_REVERTED');
+      await raceWindow(); // 测试用：检查已通过、尚未写入
       const collected: string[] = [];
       const ids = await tx.all<{ id: string }>('SELECT id FROM tx WHERE import_batch_id = ?', batchId);
       for (const { id } of ids) collected.push(...(await this.txService.removeWithinTx(tx, id)));

@@ -1,5 +1,6 @@
 import { batchTitleOf, type Contract, type ContractDetail, type CreateContractInput, type ProjectArea, type UpdateContractInput } from '@fm/shared';
 import { isUniqueViolation, type Db, type Queryable } from '../db/database';
+import { raceWindow } from '../testing/hooks';
 import { AppError, newId, nowIso } from '../utils';
 import { writeAudit } from './audit';
 import { UNBATCHED_NO } from './batchService';
@@ -164,12 +165,14 @@ export class ContractService {
       if (!hit) throw new AppError('所选项目不存在', 404, 'NOT_FOUND');
       if (hit.contractId) throw new AppError(`项目「${hit.name}」已归入其他合同`, 409, 'PROJECT_ALREADY_IN_CONTRACT');
     }
+    await raceWindow(); // 测试用：检查已通过、尚未写入
   }
 
   /** 事务内锁住批次行并重新检查它没有被存档（先锁后查，避免与并发存档交错） */
   private async lockWritableBatch(tx: Queryable, batchId: string): Promise<void> {
     await tx.get('SELECT id FROM batch WHERE id = ? FOR UPDATE', batchId);
     await assertBatchWritable(tx, batchId);
+    await raceWindow(); // 测试用：存档状态已检查、尚未写入
   }
 
   /** 新增合同：归属某个批次，挑选未结算项目并设置各自的合同价；归入合同不入账，整个过程一个事务 */
@@ -204,10 +207,12 @@ export class ContractService {
       }
       const pb = this.projectBatchNo(batch.batchNo);
       for (const p of input.projects) {
-        await tx.run(
-          'UPDATE project SET contract_id = ?, contract_no = ?, batch_no = ?, contract_price = ?, updated_at = ? WHERE id = ?',
+        // 守卫 contract_id IS NULL：纵深防御——即使上面的行锁被绕过，数据库也只允许「尚未归入合同」的项目被归入
+        const { changes } = await tx.run(
+          'UPDATE project SET contract_id = ?, contract_no = ?, batch_no = ?, contract_price = ?, updated_at = ?, version = version + 1 WHERE id = ? AND contract_id IS NULL AND archived = 0',
           id, contractNo, pb, p.contractPrice, now, p.projectId
         );
+        if (changes === 0) throw new AppError('项目已归入其他合同或已被删除，请刷新后重试', 409, 'PROJECT_ALREADY_IN_CONTRACT');
       }
       await writeAudit(tx, this.deviceId, 'contract', id, 'create', {
         contractNo, batchId: batch.id, batchNo: batch.batchNo, note: (input.note ?? '').trim(), projects: input.projects
@@ -264,7 +269,11 @@ export class ContractService {
         throw e;
       }
       for (const p of added) {
-        await tx.run('UPDATE project SET contract_id = ?, contract_price = ?, updated_at = ? WHERE id = ?', id, p.contractPrice, now, p.projectId);
+        const { changes } = await tx.run(
+          'UPDATE project SET contract_id = ?, contract_price = ?, updated_at = ?, version = version + 1 WHERE id = ? AND contract_id IS NULL AND archived = 0',
+          id, p.contractPrice, now, p.projectId
+        );
+        if (changes === 0) throw new AppError('项目已归入其他合同或已被删除，请刷新后重试', 409, 'PROJECT_ALREADY_IN_CONTRACT');
       }
 
       // 合同编号文本、批次号同步到其下全部项目（含刚加入的）

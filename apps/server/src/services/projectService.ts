@@ -16,6 +16,7 @@ import {
   type UpdateProjectInput
 } from '@fm/shared';
 import { isUniqueViolation, type Db, type Queryable, type Tx } from '../db/database';
+import { raceWindow } from '../testing/hooks';
 import { AppError, newId, nowIso } from '../utils';
 import { writeAudit } from './audit';
 import { MAX_BATCH_NO, UNBATCHED_NO } from './batchService';
@@ -411,6 +412,7 @@ export class ProjectService {
     const revertedFiles = await this.db.transaction(async (tx) => {
       const locked = await tx.get('SELECT id FROM project WHERE id = ? AND archived = 0 FOR UPDATE', id);
       if (!locked) throw new AppError('项目不存在', 404, 'NOT_FOUND');
+      await raceWindow(); // 测试用：拿到项目行锁（或没拿到锁时）之后、读取状态之前，放大并发窗口
       return this.updateWithinTx(tx, id, input);
     });
     this.txService.deleteFiles(revertedFiles); // 事务提交后清理被删流水的附件文件

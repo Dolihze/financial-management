@@ -9,6 +9,7 @@ import {
   type ProjectArea
 } from '@fm/shared';
 import { isUniqueViolation, type Db, type Queryable } from '../db/database';
+import { raceWindow } from '../testing/hooks';
 import { AppError, newId, nowIso } from '../utils';
 import { toBatchAttachment } from './attachmentService';
 import { writeAudit } from './audit';
@@ -274,6 +275,7 @@ export class BatchService {
           continue;
         }
         const unfinished = await this.unfinishedOf(tx, id, b.area);
+        await raceWindow(); // 测试用：存档条件已校验、尚未写入
         if (unfinished.length > 0) {
           const shown = unfinished
             .slice(0, MAX_LISTED)

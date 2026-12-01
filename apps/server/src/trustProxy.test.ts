@@ -16,7 +16,7 @@ afterEach(async () => {
 async function ipSeenBy(trustProxy: boolean): Promise<string> {
   t = await createTestDb();
   const { app } = await buildApp(
-    { host: '127.0.0.1', port: 0, databaseUrl: t.url, jwtSecret: DEV_JWT_SECRET, secureCookie: false, trustProxy },
+    { host: '127.0.0.1', port: 0, databaseUrl: t.url, jwtSecret: DEV_JWT_SECRET, secureCookie: false, trustProxy, corsOrigins: [] },
     { db: t.db }
   );
   try {

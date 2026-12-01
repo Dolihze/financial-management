@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { validateJwtSecret } from './auth/tokens';
+import { parseCorsOrigins } from './cors';
 import { S3BlobStore, type BlobStore, type S3BlobStoreOptions } from './services/blobStore';
 
 export interface AppConfig {
@@ -25,6 +26,11 @@ export interface AppConfig {
    * 这样 req.ip / 协议才是真实客户端的；**没有反向代理时必须保持关闭**，否则任何客户端都能伪造来源 IP。
    */
   trustProxy: boolean;
+  /**
+   * CORS 额外允许的来源（环境变量 FM_CORS_ORIGINS，逗号分隔，如测试域名）。Tauri 桌面端的来源由代码内置、始终放行，
+   * Web 与 API 同域时本身不需要 CORS，所以这里可以为空数组；绝不再反射任意来源（见 cors.ts）。
+   */
+  corsOrigins: string[];
   /**
    * 附件文件的存储实现（本地目录或 OSS 等对象存储）。显式传入时优先（测试注入用）；
    * 否则由 buildApp 按 attachmentsDir / defaultAttachmentsDir() 创建本地目录存储。
@@ -170,6 +176,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     ...bootstrapFromEnv(),
     secureCookie: process.env.FM_COOKIE_SECURE === '1',
     trustProxy: process.env.FM_TRUST_PROXY === '1',
+    corsOrigins: parseCorsOrigins(process.env.FM_CORS_ORIGINS),
     ...(storage.kind === 'oss' ? { blobStore: new S3BlobStore(storage.options) } : {}),
     ...overrides
   };

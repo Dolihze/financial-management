@@ -16,7 +16,7 @@ beforeAll(async () => {
   t = await createTestDb();
   const built = await buildApp(
     {
-      host: '127.0.0.1', port: 0, databaseUrl: t.url, jwtSecret: DEV_JWT_SECRET, secureCookie: false, trustProxy: false,
+      host: '127.0.0.1', port: 0, databaseUrl: t.url, jwtSecret: DEV_JWT_SECRET, secureCookie: false, trustProxy: false, corsOrigins: [],
       bootstrapAdmin: { username: 'boss', password: 'Boss123456' }
     },
     { db: t.db }
@@ -113,4 +113,61 @@ describe('真实 HTTP 冒烟', () => {
     expect(out.status).toBe(200);
     expect((await fetch(`${base}/api/auth/me`, { headers: json(token) })).status).toBe(401);
   });
+});
+
+describe('CORS 白名单（生产形态：Secure Cookie + 额外来源）', () => {
+  let t2: TestDb;
+  let base2 = '';
+  let close2: () => Promise<void>;
+  const WEB = 'https://fm.example.com';
+
+  beforeAll(async () => {
+    t2 = await createTestDb();
+    const built = await buildApp(
+      { host: '127.0.0.1', port: 0, databaseUrl: t2.url, jwtSecret: DEV_JWT_SECRET, secureCookie: true, trustProxy: false, corsOrigins: [WEB] },
+      { db: t2.db }
+    );
+    await built.app.listen({ host: '127.0.0.1', port: 0 });
+    base2 = `http://127.0.0.1:${(built.app.server.address() as { port: number }).port}`;
+    close2 = async () => {
+      await built.app.close();
+      await t2.dispose();
+    };
+  });
+  afterAll(async () => {
+    await close2();
+  });
+
+  const preflight = (origin: string) =>
+    fetch(`${base2}/api/accounts/x`, {
+      method: 'OPTIONS',
+      headers: { origin, 'access-control-request-method': 'PATCH', 'access-control-request-headers': 'authorization,content-type' }
+    });
+
+  it('白名单内的来源（内置 Tauri 两种 + FM_CORS_ORIGINS）：预检通过并回显该来源、允许凭据', async () => {
+    for (const origin of ['http://tauri.localhost', 'tauri://localhost', WEB]) {
+      const res = await preflight(origin);
+      expect(res.status, origin).toBe(204);
+      expect(res.headers.get('access-control-allow-origin'), origin).toBe(origin);
+      expect(res.headers.get('access-control-allow-credentials'), origin).toBe('true');
+    }
+  });
+
+  it('白名单外的来源（含生产环境下的 vite 开发来源）：响应里没有任何 CORS 头，浏览器会拦截', async () => {
+    for (const origin of ['https://evil.example.com', 'https://fm.example.com.evil.com', 'http://127.0.0.1:1420', 'null']) {
+      const res = await preflight(origin);
+      expect(res.headers.get('access-control-allow-origin'), origin).toBeNull();
+      expect(res.headers.get('access-control-allow-credentials'), origin).toBeNull();
+    }
+    // 实际请求同样不带 CORS 头（接口本身仍按认证规则返回 401，CORS 不是认证）
+    const real = await fetch(`${base2}/api/accounts`, { headers: { origin: 'https://evil.example.com' } });
+    expect(real.status).toBe(401);
+    expect(real.headers.get('access-control-allow-origin')).toBeNull();
+  });
+
+  it('没有 Origin 头的请求（同源 / curl / 健康检查）不受影响', async () => {
+    const res = await fetch(`${base2}/api/health`);
+    expect(res.status).toBe(200);
+  });
+
 });

@@ -7,6 +7,7 @@ import { defaultAttachmentsDir, type AppConfig } from './config';
 import { AuthService } from './auth/authService';
 import { installAuth } from './auth/plugin';
 import { parseJwtSecret } from './auth/tokens';
+import { corsOriginCheck, effectiveCorsOrigins } from './cors';
 import { openDatabase, type Db } from './db/database';
 import { registerAccountRoutes } from './routes/accounts';
 import { registerAttachmentRoutes } from './routes/attachments';
@@ -87,8 +88,16 @@ export async function buildApp(
 
   const app = Fastify({ logger: opts.logger ?? false, trustProxy: config.trustProxy });
 
-  // Tauri WebView 的 Origin 为 tauri://localhost 或 http://tauri.localhost，开发时为 vite 端口
-  await app.register(cors, { origin: true, credentials: true });
+  // CORS 白名单：Tauri 桌面端来源（内置）+ FM_CORS_ORIGINS；开发环境（未启用 Secure Cookie）额外放行 vite 开发服务器。
+  // 不在白名单的来源收不到任何 CORS 头，绝不反射任意来源。
+  const allowedOrigins = effectiveCorsOrigins(config.corsOrigins, { dev: !config.secureCookie });
+  await app.register(cors, {
+    origin: corsOriginCheck(allowedOrigins),
+    credentials: true,
+    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Authorization', 'Content-Type'],
+    maxAge: 600
+  });
   await app.register(cookie);
   await app.register(multipart, { limits: { fileSize: 20 * 1024 * 1024 } });
 

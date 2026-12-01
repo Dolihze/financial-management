@@ -3,7 +3,7 @@
  * 集中在一处，数值有依据、可被测试守住（见 hardening.test.ts）。
  */
 import { randomUUID } from 'node:crypto';
-import type { FastifyInstance, FastifyServerOptions } from 'fastify';
+import { LogController, type FastifyInstance, type FastifyServerOptions } from 'fastify';
 
 /**
  * 超时设计（都要大于 Nginx 的对应值并留余量，否则会出现「Nginx 还在等、后端先断开」的 502）：
@@ -101,7 +101,8 @@ export function fastifyOptions(opts: { logger: boolean; trustProxy: boolean }): 
     // 不设 requestIdHeader：设了之后 Fastify 会直接采用头里的原始值、绕过 genReqId，客户端就能用任意字符污染日志。
     // 由 genRequestId 统一决定：头里的 ID 只有通过字符 / 长度校验才沿用，否则重新生成
     genReqId: (req) => genRequestId(req.headers[REQUEST_ID_HEADER] as string | undefined),
-    requestIdLogLabel: 'reqId'
+    // 日志里请求 ID 的字段名（Fastify 默认就是 reqId；用 logController 的写法，顶层 requestIdLogLabel 已弃用）
+    logController: new LogController({ requestIdLogLabel: 'reqId' })
   };
 }
 

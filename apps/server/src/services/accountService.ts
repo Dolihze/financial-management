@@ -87,20 +87,20 @@ export class AccountService {
     private readonly deviceId: string
   ) {}
 
-  list(includeArchived = false): Account[] {
+  async list(includeArchived = false): Promise<Account[]> {
     const where = includeArchived ? '' : 'WHERE a.archived = 0';
-    const rows = this.db.prepare(`${ACCOUNT_SELECT} ${where} ORDER BY a.created_at`).all() as AccountRow[];
+    const rows = await this.db.all<AccountRow>(`${ACCOUNT_SELECT} ${where} ORDER BY a.created_at, a.seq`);
     return rows.map(toAccount);
   }
 
-  get(id: string): Account {
-    const row = this.db.prepare(`${ACCOUNT_SELECT} WHERE a.id = ?`).get(id) as AccountRow | undefined;
+  async get(id: string): Promise<Account> {
+    const row = await this.db.get<AccountRow>(`${ACCOUNT_SELECT} WHERE a.id = ?`, id);
     if (!row) throw new AppError('账户不存在', 404, 'NOT_FOUND');
     return toAccount(row);
   }
 
-  create(input: CreateAccountInput): Account {
-    const dup = this.db.prepare('SELECT 1 FROM account WHERE name = ? AND archived = 0').get(input.name);
+  async create(input: CreateAccountInput): Promise<Account> {
+    const dup = await this.db.get('SELECT 1 AS x FROM account WHERE name = ? AND archived = 0', input.name);
     if (dup) throw new AppError(`账户名称已存在: ${input.name}`, 409, 'DUPLICATE');
     const id = newId();
     const now = nowIso();
@@ -112,18 +112,15 @@ export class AccountService {
     }
     const openedOn = input.openedOn ?? localToday();
     if (!DATE_RE.test(openedOn)) throw new AppError('新建日期格式应为 YYYY-MM-DD', 400, 'VALIDATION');
-    this.db.transaction(() => {
-      this.db
-        .prepare(
-          `INSERT INTO account (id,name,type,currency,opening_balance,opened_on,bank_name,account_no,note,archived,created_at,updated_at,device_id)
-           VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?)`
-        )
-        .run(
-          id, input.name, input.type, input.currency ?? 'CNY', input.openingBalance ?? 0, openedOn,
-          bankName, accountNo, input.note ?? '', now, now, this.deviceId
-        );
-      writeAudit(this.db, this.deviceId, 'account', id, 'create', { ...input, openedOn, bankName, accountNo });
-    })();
+    await this.db.transaction(async (tx) => {
+      await tx.run(
+        `INSERT INTO account (id,name,type,currency,opening_balance,opened_on,bank_name,account_no,note,archived,created_at,updated_at,device_id)
+         VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?)`,
+        id, input.name, input.type, input.currency ?? 'CNY', input.openingBalance ?? 0, openedOn,
+        bankName, accountNo, input.note ?? '', now, now, this.deviceId
+      );
+      await writeAudit(tx, this.deviceId, 'account', id, 'create', { ...input, openedOn, bankName, accountNo });
+    });
     return this.get(id);
   }
 
@@ -131,16 +128,16 @@ export class AccountService {
    * 编辑账户。期初余额与新建日期都不可修改：前者是建账时的固定数字，后者决定哪些流水计入当前余额，
    * 事后改会让历史余额口径漂移（路由层已拒绝带这两个字段的请求）。
    */
-  update(
+  async update(
     id: string,
     patch: Partial<Pick<CreateAccountInput, 'name' | 'note' | 'type' | 'bankName' | 'accountNo'>>
-  ): Account {
-    const current = this.get(id);
+  ): Promise<Account> {
+    const current = await this.get(id);
     if (current.archived) throw new AppError('账户已归档，不能修改', 409, 'ARCHIVED');
     const name = patch.name ?? current.name;
     const type = patch.type ?? current.type;
     if (name !== current.name) {
-      const dup = this.db.prepare('SELECT 1 FROM account WHERE name = ? AND archived = 0 AND id <> ?').get(name, id);
+      const dup = await this.db.get('SELECT 1 AS x FROM account WHERE name = ? AND archived = 0 AND id <> ?', name, id);
       if (dup) throw new AppError(`账户名称已存在: ${name}`, 409, 'DUPLICATE');
     }
     // 开户银行 / 卡号仅银行账户有效；非银行账户一律存空串
@@ -150,11 +147,12 @@ export class AccountService {
     if (isBank && (!bankName || !accountNo)) {
       throw new AppError('银行账户必须填写开户银行和银行卡号', 400, 'VALIDATION');
     }
-    this.db.transaction(() => {
-      this.db
-        .prepare('UPDATE account SET name = ?, type = ?, bank_name = ?, account_no = ?, note = ?, updated_at = ? WHERE id = ?')
-        .run(name, type, bankName, accountNo, patch.note ?? current.note, nowIso(), id);
-      writeAudit(this.db, this.deviceId, 'account', id, 'update', {
+    await this.db.transaction(async (tx) => {
+      await tx.run(
+        'UPDATE account SET name = ?, type = ?, bank_name = ?, account_no = ?, note = ?, updated_at = ? WHERE id = ?',
+        name, type, bankName, accountNo, patch.note ?? current.note, nowIso(), id
+      );
+      await writeAudit(tx, this.deviceId, 'account', id, 'update', {
         ...patch,
         before: {
           name: current.name,
@@ -164,18 +162,18 @@ export class AccountService {
           note: current.note
         }
       });
-    })();
+    });
     return this.get(id);
   }
 
   /** 账户不物理删除，只归档；余额不为 0 时禁止归档，避免钱"消失" */
-  archive(id: string): Account {
-    const acc = this.get(id);
+  async archive(id: string): Promise<Account> {
+    const acc = await this.get(id);
     if (acc.balance !== 0) throw new AppError('账户余额不为 0，不能归档', 409, 'BALANCE_NOT_ZERO');
-    this.db.transaction(() => {
-      this.db.prepare('UPDATE account SET archived = 1, updated_at = ? WHERE id = ?').run(nowIso(), id);
-      writeAudit(this.db, this.deviceId, 'account', id, 'archive');
-    })();
+    await this.db.transaction(async (tx) => {
+      await tx.run('UPDATE account SET archived = 1, updated_at = ? WHERE id = ?', nowIso(), id);
+      await writeAudit(tx, this.deviceId, 'account', id, 'archive');
+    });
     return this.get(id);
   }
 }

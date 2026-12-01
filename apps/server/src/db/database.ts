@@ -44,6 +44,11 @@ export interface Tx extends Queryable {
   transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;
 }
 
+/** PostgreSQL 唯一约束冲突（SQLSTATE 23505）：并发写入时由唯一索引兜底，业务层据此转成 409 */
+export function isUniqueViolation(e: unknown): boolean {
+  return typeof e === 'object' && e !== null && (e as { code?: string }).code === '23505';
+}
+
 /** 把 `?` 占位符按出现顺序换成 `$1、$2…`；跳过单引号字符串里的 `?` */
 export function toPgSql(sql: string): string {
   let out = '';

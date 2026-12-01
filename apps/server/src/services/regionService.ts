@@ -30,55 +30,50 @@ export class RegionService {
     private readonly deviceId = 'local'
   ) {}
 
-  list(area?: ProjectArea): Region[] {
-    const rows = this.db
-      .prepare(
-        `SELECT r.id, r.area, r.name,
-                (SELECT COUNT(*) FROM project p WHERE p.archived = 0 AND p.area = r.area AND p.region = r.name) AS usage
-         FROM region r WHERE r.archived = 0 ${area ? 'AND r.area = ?' : ''}
-         ORDER BY r.area, r.name`
-      )
-      .all(...(area ? [area] : [])) as Row[];
+  async list(area?: ProjectArea): Promise<Region[]> {
+    const rows = await this.db.all<Row>(
+      `SELECT r.id, r.area, r.name,
+              (SELECT COUNT(*) FROM project p WHERE p.archived = 0 AND p.area = r.area AND p.region = r.name) AS usage
+       FROM region r WHERE r.archived = 0 ${area ? 'AND r.area = ?' : ''}
+       ORDER BY r.area, r.name`,
+      ...(area ? [area] : [])
+    );
     const order = (a: ProjectArea) => PROJECT_AREAS.indexOf(a);
     return rows.map(toRegion).sort((a, b) => order(a.area) - order(b.area) || a.name.localeCompare(b.name, 'zh-Hans-CN'));
   }
 
-  get(id: string): Region {
-    const row = this.db.prepare('SELECT id, area, name FROM region WHERE id = ? AND archived = 0').get(id) as Row | undefined;
+  async get(id: string): Promise<Region> {
+    const row = await this.db.get<Row>('SELECT id, area, name FROM region WHERE id = ? AND archived = 0', id);
     if (!row) throw new AppError('地市不存在', 404, 'NOT_FOUND');
     return toRegion(row);
   }
 
-  create(input: { area: ProjectArea; name: string }): Region {
+  async create(input: { area: ProjectArea; name: string }): Promise<Region> {
     const name = input.name.trim();
     if (!name) throw new AppError('地市名称不能为空', 400, 'VALIDATION');
-    const dup = this.db.prepare('SELECT id, archived FROM region WHERE area = ? AND name = ?').get(input.area, name) as
-      | { id: string; archived: number }
-      | undefined;
+    const dup = await this.db.get<{ id: string; archived: number }>('SELECT id, archived FROM region WHERE area = ? AND name = ?', input.area, name);
     if (dup && !dup.archived) throw new AppError(`${input.area}下已有地市「${name}」`, 409, 'DUPLICATE');
     const id = dup?.id ?? newId();
-    this.db.transaction(() => {
+    await this.db.transaction(async (tx) => {
       if (dup) {
-        this.db.prepare('UPDATE region SET archived = 0 WHERE id = ?').run(id);
-        writeAudit(this.db, this.deviceId, 'region', id, 'restore', { area: input.area, name });
+        await tx.run('UPDATE region SET archived = 0 WHERE id = ?', id);
+        await writeAudit(tx, this.deviceId, 'region', id, 'restore', { area: input.area, name });
       } else {
-        this.db.prepare('INSERT INTO region (id,area,name,archived,created_at) VALUES (?,?,?,0,?)').run(id, input.area, name, nowIso());
-        writeAudit(this.db, this.deviceId, 'region', id, 'create', { area: input.area, name });
+        await tx.run('INSERT INTO region (id,area,name,archived,created_at) VALUES (?,?,?,0,?)', id, input.area, name, nowIso());
+        await writeAudit(tx, this.deviceId, 'region', id, 'create', { area: input.area, name });
       }
-    })();
+    });
     return this.get(id);
   }
 
   /** 重命名；同步更新同区域下使用旧名称的项目（含已归档项目，保持历史数据一致） */
-  update(id: string, input: { name: string }): Region & { updatedProjects: number } {
-    const cur = this.get(id);
+  async update(id: string, input: { name: string }): Promise<Region & { updatedProjects: number }> {
+    const cur = await this.get(id);
     const name = input.name.trim();
     if (!name) throw new AppError('地市名称不能为空', 400, 'VALIDATION');
     let updatedProjects = 0;
     if (name !== cur.name) {
-      const dup = this.db.prepare('SELECT archived FROM region WHERE area = ? AND name = ?').get(cur.area, name) as
-        | { archived: number }
-        | undefined;
+      const dup = await this.db.get<{ archived: number }>('SELECT archived FROM region WHERE area = ? AND name = ?', cur.area, name);
       if (dup) {
         throw new AppError(
           dup.archived ? `名称已被已删除的地市占用: ${name}，请直接新增该名称或换一个名称` : `${cur.area}下已有地市「${name}」`,
@@ -86,29 +81,24 @@ export class RegionService {
           'DUPLICATE'
         );
       }
-      this.db.transaction(() => {
-        this.db.prepare('UPDATE region SET name = ? WHERE id = ?').run(name, id);
-        updatedProjects = this.db
-          .prepare('UPDATE project SET region = ?, updated_at = ? WHERE area = ? AND region = ?')
-          .run(name, nowIso(), cur.area, cur.name).changes;
-        writeAudit(this.db, this.deviceId, 'region', id, 'update', { area: cur.area, from: cur.name, to: name, updatedProjects });
-      })();
+      updatedProjects = await this.db.transaction(async (tx) => {
+        await tx.run('UPDATE region SET name = ? WHERE id = ?', name, id);
+        const { changes } = await tx.run('UPDATE project SET region = ?, updated_at = ? WHERE area = ? AND region = ?', name, nowIso(), cur.area, cur.name);
+        await writeAudit(tx, this.deviceId, 'region', id, 'update', { area: cur.area, from: cur.name, to: name, updatedProjects: changes });
+        return changes;
+      });
     }
-    return { ...this.get(id), updatedProjects };
+    return { ...(await this.get(id)), updatedProjects };
   }
 
   /** 归档式删除：项目上已有的地市文本不变 */
-  remove(id: string): { usedByProjects: number } {
-    const cur = this.get(id);
-    const used = (
-      this.db
-        .prepare('SELECT COUNT(*) AS n FROM project WHERE archived = 0 AND area = ? AND region = ?')
-        .get(cur.area, cur.name) as { n: number }
-    ).n;
-    this.db.transaction(() => {
-      this.db.prepare('UPDATE region SET archived = 1 WHERE id = ?').run(id);
-      writeAudit(this.db, this.deviceId, 'region', id, 'delete', { area: cur.area, name: cur.name, usedByProjects: used });
-    })();
+  async remove(id: string): Promise<{ usedByProjects: number }> {
+    const cur = await this.get(id);
+    const used = (await this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM project WHERE archived = 0 AND area = ? AND region = ?', cur.area, cur.name))!.n;
+    await this.db.transaction(async (tx) => {
+      await tx.run('UPDATE region SET archived = 1 WHERE id = ?', id);
+      await writeAudit(tx, this.deviceId, 'region', id, 'delete', { area: cur.area, name: cur.name, usedByProjects: used });
+    });
     return { usedByProjects: used };
   }
 }

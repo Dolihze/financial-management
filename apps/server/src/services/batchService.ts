@@ -8,7 +8,7 @@ import {
   type BatchInput,
   type ProjectArea
 } from '@fm/shared';
-import type { Db } from '../db/database';
+import { isUniqueViolation, type Db, type Queryable } from '../db/database';
 import { AppError, newId, nowIso } from '../utils';
 import { toBatchAttachment } from './attachmentService';
 import { writeAudit } from './audit';
@@ -91,12 +91,13 @@ export class BatchService {
   ) {}
 
   /** 一次性取多个批次的附件（按上传时间先后），避免 N+1 查询 */
-  private attachmentsOf(ids: string[]): Map<string, BatchAttachment[]> {
+  private async attachmentsOf(ids: string[]): Promise<Map<string, BatchAttachment[]>> {
     const map = new Map<string, BatchAttachment[]>();
     if (ids.length === 0) return map;
-    const rows = this.db
-      .prepare(`SELECT * FROM batch_attachment WHERE batch_id IN (${ids.map(() => '?').join(',')}) AND deleted_at IS NULL ORDER BY created_at, rowid`)
-      .all(...ids) as Array<Parameters<typeof toBatchAttachment>[0]>;
+    const rows = await this.db.all<Parameters<typeof toBatchAttachment>[0]>(
+      'SELECT * FROM batch_attachment WHERE batch_id = ANY(?) AND deleted_at IS NULL ORDER BY created_at, seq',
+      ids
+    );
     for (const a of rows) {
       const arr = map.get(a.batch_id) ?? [];
       arr.push(toBatchAttachment(a));
@@ -109,7 +110,7 @@ export class BatchService {
    * 批次列表。sealed 省略 = 全部；false = 正在结算中（未存档）；true = 存档。
    * 传 area 只返回该区域的批次。批次号 / 年份倒序：最新的排在最前；0 号「未分批」兜底批次天然排在最后。
    */
-  list(sealed?: boolean, area?: ProjectArea): Batch[] {
+  async list(sealed?: boolean, area?: ProjectArea): Promise<Batch[]> {
     const conds = ['b.archived = 0'];
     const args: string[] = [];
     if (sealed !== undefined) conds.push(sealed ? 'b.sealed_at IS NOT NULL' : 'b.sealed_at IS NULL');
@@ -117,22 +118,23 @@ export class BatchService {
       conds.push('b.area = ?');
       args.push(area);
     }
-    const rows = this.db.prepare(`${SELECT_BATCH} WHERE ${conds.join(' AND ')} ORDER BY b.batch_no DESC`).all(...args) as BatchRow[];
-    const files = this.attachmentsOf(rows.map((r) => r.id));
+    const rows = await this.db.all<BatchRow>(`${SELECT_BATCH} WHERE ${conds.join(' AND ')} ORDER BY b.batch_no DESC`, ...args);
+    const files = await this.attachmentsOf(rows.map((r) => r.id));
     return rows.map((r) => toBatch(r, files.get(r.id) ?? []));
   }
 
-  get(id: string): Batch {
-    const row = this.db.prepare(`${SELECT_BATCH} WHERE b.id = ? AND b.archived = 0`).get(id) as BatchRow | undefined;
+  async get(id: string, db: Queryable = this.db): Promise<Batch> {
+    const row = await db.get<BatchRow>(`${SELECT_BATCH} WHERE b.id = ? AND b.archived = 0`, id);
     if (!row) throw new AppError('批次不存在', 404, 'NOT_FOUND');
-    return toBatch(row, this.attachmentsOf([id]).get(id) ?? []);
+    return toBatch(row, (await this.attachmentsOf([id])).get(id) ?? []);
   }
 
   /** 按区域 + 批次号（安徽铁通为年份）取可用批次（导入用） */
-  findByNo(area: ProjectArea, batchNo: number): { id: string; batchNo: number } | undefined {
-    const row = this.db.prepare('SELECT id, batch_no FROM batch WHERE area = ? AND batch_no = ? AND archived = 0').get(area, batchNo) as
-      | { id: string; batch_no: number }
-      | undefined;
+  async findByNo(area: ProjectArea, batchNo: number): Promise<{ id: string; batchNo: number } | undefined> {
+    const row = await this.db.get<{ id: string; batch_no: number }>(
+      'SELECT id, batch_no FROM batch WHERE area = ? AND batch_no = ? AND archived = 0',
+      area, batchNo
+    );
     return row ? { id: row.id, batchNo: row.batch_no } : undefined;
   }
 
@@ -140,37 +142,47 @@ export class BatchService {
    * 校验批次号 / 年份并保证同一区域内唯一：
    * 甘肃电信 1 ~ MAX_BATCH_NO 的整数（第 N 批）；安徽铁通 MIN_BATCH_YEAR ~ MAX_BATCH_YEAR 的整数年份。
    */
-  private assertBatchNo(area: ProjectArea, batchNo: number, exceptId?: string): void {
+  private async assertBatchNo(area: ProjectArea, batchNo: number, exceptId?: string, db: Queryable = this.db): Promise<void> {
     const label = area === '安徽铁通' ? '年份' : '批次号';
     const [min, max] = area === '安徽铁通' ? [MIN_BATCH_YEAR, MAX_BATCH_YEAR] : [1, MAX_BATCH_NO];
     if (!Number.isInteger(batchNo) || batchNo < min || batchNo > max) {
       throw new AppError(`${label}必须是 ${min} ~ ${max} 的整数`, 400, 'VALIDATION');
     }
-    const clash = this.db
-      .prepare('SELECT 1 FROM batch WHERE area = ? AND batch_no = ? AND archived = 0 AND id <> ?')
-      .get(area, batchNo, exceptId ?? '');
+    const clash = await db.get('SELECT 1 AS x FROM batch WHERE area = ? AND batch_no = ? AND archived = 0 AND id <> ?', area, batchNo, exceptId ?? '');
     if (clash) throw new AppError(`${area}的${label}「${batchNo}」已存在`, 409, 'DUPLICATE_BATCH_NO');
   }
 
-  create(input: BatchInput): Batch {
+  async create(input: BatchInput): Promise<Batch> {
     const area = input.area ?? DEFAULT_PROJECT_AREA;
-    this.assertBatchNo(area, input.batchNo);
+    await this.assertBatchNo(area, input.batchNo);
     const note = (input.note ?? '').trim();
     const id = newId();
     const now = nowIso();
-    this.db.transaction(() => {
-      this.db
-        .prepare('INSERT INTO batch (id, area, batch_no, note, archived, created_at, updated_at, device_id) VALUES (?,?,?,?,0,?,?,?)')
-        .run(id, area, input.batchNo, note, now, now, this.deviceId);
-      writeAudit(this.db, this.deviceId, 'batch', id, 'create', { area, batchNo: input.batchNo, note });
-    })();
+    await this.db.transaction(async (tx) => {
+      // 并发创建同号批次时，由部分唯一索引兜底：后到者收到唯一约束冲突，转成与上面检查一致的 409
+      try {
+        await tx.transaction((sp) =>
+          sp.run(
+            'INSERT INTO batch (id, area, batch_no, note, archived, created_at, updated_at, device_id) VALUES (?,?,?,?,0,?,?,?)',
+            id, area, input.batchNo, note, now, now, this.deviceId
+          )
+        );
+      } catch (e) {
+        if (isUniqueViolation(e)) {
+          const label = area === '安徽铁通' ? '年份' : '批次号';
+          throw new AppError(`${area}的${label}「${input.batchNo}」已存在`, 409, 'DUPLICATE_BATCH_NO');
+        }
+        throw e;
+      }
+      await writeAudit(tx, this.deviceId, 'batch', id, 'create', { area, batchNo: input.batchNo, note });
+    });
     return this.get(id);
   }
 
   /** 修改批次号（安徽铁通为年份）/备注，区域不能改。批次号变化会同步到其下项目的冗余批次号 */
-  update(id: string, input: BatchInput): Batch {
-    const cur = this.get(id);
-    assertBatchWritable(this.db, id);
+  async update(id: string, input: BatchInput): Promise<Batch> {
+    const cur = await this.get(id);
+    await assertBatchWritable(this.db, id);
     if (input.area !== undefined && input.area !== cur.area) {
       throw new AppError('批次的区域不能修改', 400, 'VALIDATION');
     }
@@ -179,40 +191,39 @@ export class BatchService {
     if (cur.batchNo === UNBATCHED_NO && cur.area === DEFAULT_PROJECT_AREA) {
       if (renumber) throw new AppError('「未分批」批次不能修改批次号', 403, 'BUILTIN_BATCH');
     } else if (renumber) {
-      this.assertBatchNo(cur.area, input.batchNo, id);
+      await this.assertBatchNo(cur.area, input.batchNo, id);
     }
     const now = nowIso();
-    this.db.transaction(() => {
-      this.db.prepare('UPDATE batch SET batch_no = ?, note = ?, updated_at = ? WHERE id = ?').run(input.batchNo, note, now, id);
+    await this.db.transaction(async (tx) => {
+      await tx.run('UPDATE batch SET batch_no = ?, note = ?, updated_at = ? WHERE id = ?', input.batchNo, note, now, id);
       if (renumber) {
-        this.db
-          .prepare(
-            `UPDATE project SET batch_no = ?, updated_at = ?
-             WHERE archived = 0 AND contract_id IN (SELECT id FROM contract WHERE batch_id = ? AND archived = 0)`
-          )
-          .run(input.batchNo, now, id);
+        await tx.run(
+          `UPDATE project SET batch_no = ?, updated_at = ?
+           WHERE archived = 0 AND contract_id IN (SELECT id FROM contract WHERE batch_id = ? AND archived = 0)`,
+          input.batchNo, now, id
+        );
       }
-      writeAudit(this.db, this.deviceId, 'batch', id, 'update', {
+      await writeAudit(tx, this.deviceId, 'batch', id, 'update', {
         area: cur.area,
         before: { batchNo: cur.batchNo, note: cur.note },
         after: { batchNo: input.batchNo, note }
       });
-    })();
+    });
     return this.get(id);
   }
 
   /** 「删除」批次 = 归档；批次下还有合同时拒绝（合同必须归属某个批次） */
-  remove(id: string): Batch {
-    const cur = this.get(id);
-    assertBatchWritable(this.db, id);
+  async remove(id: string): Promise<Batch> {
+    const cur = await this.get(id);
+    await assertBatchWritable(this.db, id);
     if (cur.batchNo === UNBATCHED_NO && cur.area === DEFAULT_PROJECT_AREA) throw new AppError('「未分批」批次不能删除', 403, 'BUILTIN_BATCH');
     if (cur.contractCount > 0) {
       throw new AppError(`批次下还有 ${cur.contractCount} 个合同，请先把合同移到其他批次或删除后再删除批次`, 409, 'BATCH_HAS_CONTRACTS');
     }
-    this.db.transaction(() => {
-      this.db.prepare('UPDATE batch SET archived = 1, updated_at = ? WHERE id = ?').run(nowIso(), id);
-      writeAudit(this.db, this.deviceId, 'batch', id, 'archive', { batchNo: cur.batchNo, note: cur.note });
-    })();
+    await this.db.transaction(async (tx) => {
+      await tx.run('UPDATE batch SET archived = 1, updated_at = ? WHERE id = ?', nowIso(), id);
+      await writeAudit(tx, this.deviceId, 'batch', id, 'archive', { batchNo: cur.batchNo, note: cur.note });
+    });
     return cur;
   }
 
@@ -221,17 +232,20 @@ export class BatchService {
    * 甘肃电信：企信收到钱 / 支付下家 / 支付陈沛 任一不为是；
    * 安徽铁通：不使用支付下家 / 支付陈沛，只看「企信收到钱」（sh_paid）是否为是。
    */
-  private unfinishedOf(batchId: string, area: ProjectArea): Array<{ name: string; contractNo: string; missing: string[] }> {
+  private async unfinishedOf(
+    db: Queryable,
+    batchId: string,
+    area: ProjectArea
+  ): Promise<Array<{ name: string; contractNo: string; missing: string[] }>> {
     const flags = flowFlagsOf(area);
-    const rows = this.db
-      .prepare(
-        `SELECT p.name, c.contract_no AS contractNo, p.sh_paid, p.paid_subcontractor, p.paid_chen_pei
-         FROM project p JOIN contract c ON c.id = p.contract_id
-         WHERE c.batch_id = ? AND c.archived = 0 AND p.archived = 0
-           AND (${flags.map((f) => `p.${f.column} = 0`).join(' OR ')})
-         ORDER BY c.contract_no, p.created_at, p.rowid`
-      )
-      .all(batchId) as Array<{ name: string; contractNo: string; sh_paid: number; paid_subcontractor: number; paid_chen_pei: number }>;
+    const rows = await db.all<{ name: string; contractNo: string; sh_paid: number; paid_subcontractor: number; paid_chen_pei: number }>(
+      `SELECT p.name, c.contract_no AS "contractNo", p.sh_paid, p.paid_subcontractor, p.paid_chen_pei
+       FROM project p JOIN contract c ON c.id = p.contract_id
+       WHERE c.batch_id = ? AND c.archived = 0 AND p.archived = 0
+         AND (${flags.map((f) => `p.${f.column} = 0`).join(' OR ')})
+       ORDER BY c.contract_no, p.created_at, p.seq`,
+      batchId
+    );
     return rows.map((r) => ({
       name: r.name,
       contractNo: r.contractNo,
@@ -243,21 +257,23 @@ export class BatchService {
    * 存档：手动挑选的若干批次。校验与写库在同一事务里，任一批次不满足（已存档 / 还有未走完流程的项目）整体拒绝，
    * 都不存档。空批次（没有任何项目）允许存档。返回存档后的批次。
    */
-  seal(batchIds: string[]): Batch[] {
-    const ids = [...new Set(batchIds)];
+  async seal(batchIds: string[]): Promise<Batch[]> {
+    const ids = [...new Set(batchIds)].sort(); // 固定加锁顺序，避免两个并发存档请求互相死锁
     if (ids.length === 0) throw new AppError('请至少选择一个批次', 400, 'VALIDATION');
     const now = nowIso();
-    this.db.transaction(() => {
+    await this.db.transaction(async (tx) => {
+      // 锁住这些批次行：存档校验（项目是否走完流程）与写入之间，别人不能同时修改批次/存档
+      await tx.all('SELECT id FROM batch WHERE id = ANY(?) ORDER BY id FOR UPDATE', ids);
       const problems: string[] = [];
       const targets: Batch[] = [];
       for (const id of ids) {
-        const b = this.get(id); // 不存在 -> 404
+        const b = await this.get(id, tx); // 不存在 -> 404
         const title = batchTitleOf(b.area, b.batchNo);
         if (b.sealedAt) {
           problems.push(`「${title}」已经是存档状态`);
           continue;
         }
-        const unfinished = this.unfinishedOf(id, b.area);
+        const unfinished = await this.unfinishedOf(tx, id, b.area);
         if (unfinished.length > 0) {
           const shown = unfinished
             .slice(0, MAX_LISTED)
@@ -276,23 +292,23 @@ export class BatchService {
           'BATCH_NOT_FINISHED'
         );
       }
-      const mark = this.db.prepare('UPDATE batch SET sealed_at = ?, updated_at = ? WHERE id = ?');
       for (const b of targets) {
-        mark.run(now, now, b.id);
-        writeAudit(this.db, this.deviceId, 'batch', b.id, 'seal', { batchNo: b.batchNo, projectCount: b.projectCount });
+        await tx.run('UPDATE batch SET sealed_at = ?, updated_at = ? WHERE id = ?', now, now, b.id);
+        await writeAudit(tx, this.deviceId, 'batch', b.id, 'seal', { batchNo: b.batchNo, projectCount: b.projectCount });
       }
-    })();
-    return ids.map((id) => this.get(id));
+    });
+    // 返回顺序与调用方传入的一致
+    return Promise.all(batchIds.filter((id, i) => batchIds.indexOf(id) === i).map((id) => this.get(id)));
   }
 
   /** 取消存档：把批次放回「正在结算中」。只对已存档的批次有效 */
-  unseal(batchId: string): Batch {
-    const b = this.get(batchId);
+  async unseal(batchId: string): Promise<Batch> {
+    const b = await this.get(batchId);
     if (!b.sealedAt) throw new AppError('该批次不是存档状态', 409, 'BATCH_NOT_SEALED');
-    this.db.transaction(() => {
-      this.db.prepare('UPDATE batch SET sealed_at = NULL, updated_at = ? WHERE id = ?').run(nowIso(), batchId);
-      writeAudit(this.db, this.deviceId, 'batch', batchId, 'unseal', { batchNo: b.batchNo });
-    })();
+    await this.db.transaction(async (tx) => {
+      await tx.run('UPDATE batch SET sealed_at = NULL, updated_at = ? WHERE id = ?', nowIso(), batchId);
+      await writeAudit(tx, this.deviceId, 'batch', batchId, 'unseal', { batchNo: b.batchNo });
+    });
     return this.get(batchId);
   }
 }

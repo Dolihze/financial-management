@@ -83,30 +83,30 @@ export class AttachmentService {
     return join(this.dir, storedName);
   }
 
-  private assertTxExists(txId: string): void {
-    if (!this.db.prepare('SELECT 1 FROM tx WHERE id = ?').get(txId)) throw new AppError('交易不存在', 404, 'NOT_FOUND');
+  private async assertTxExists(txId: string): Promise<void> {
+    if (!(await this.db.get('SELECT 1 AS x FROM tx WHERE id = ?', txId))) throw new AppError('交易不存在', 404, 'NOT_FOUND');
   }
 
-  list(txId: string): TransactionAttachment[] {
-    this.assertTxExists(txId);
-    return (
-      this.db
-        .prepare('SELECT * FROM tx_attachment WHERE tx_id = ? AND deleted_at IS NULL ORDER BY created_at, rowid')
-        .all(txId) as AttachmentRow[]
-    ).map(toAttachment);
+  async list(txId: string): Promise<TransactionAttachment[]> {
+    await this.assertTxExists(txId);
+    const rows = await this.db.all<AttachmentRow>(
+      'SELECT * FROM tx_attachment WHERE tx_id = ? AND deleted_at IS NULL ORDER BY created_at, seq',
+      txId
+    );
+    return rows.map(toAttachment);
   }
 
   /**
    * 给流水添加一个附件：先把文件落盘，再在事务里写元数据与审计；元数据写失败时删除刚落盘的文件，
    * 保证不会留下「库里有记录但没有文件」的坏数据。
    */
-  add(txId: string, file: { fileName: string; mimeType: string; data: Buffer }): TransactionAttachment {
-    this.assertTxExists(txId);
+  async add(txId: string, file: { fileName: string; mimeType: string; data: Buffer }): Promise<TransactionAttachment> {
+    await this.assertTxExists(txId);
     if (file.data.length === 0) throw new AppError('文件内容为空', 400, 'VALIDATION');
     if (file.data.length > MAX_ATTACHMENT_BYTES) {
       throw new AppError(`文件过大，单个文件不能超过 ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB`, 413, 'FILE_TOO_LARGE');
     }
-    const count = (this.db.prepare('SELECT COUNT(*) AS c FROM tx_attachment WHERE tx_id = ? AND deleted_at IS NULL').get(txId) as { c: number }).c;
+    const count = (await this.db.get<{ c: number }>('SELECT COUNT(*) AS c FROM tx_attachment WHERE tx_id = ? AND deleted_at IS NULL', txId))!.c;
     if (count >= MAX_ATTACHMENTS_PER_TX) {
       throw new AppError(`一笔流水最多上传 ${MAX_ATTACHMENTS_PER_TX} 个文件`, 400, 'TOO_MANY_ATTACHMENTS');
     }
@@ -119,15 +119,14 @@ export class AttachmentService {
     mkdirSync(this.dir, { recursive: true });
     writeFileSync(this.pathOf(storedName), file.data);
     try {
-      this.db.transaction(() => {
-        this.db
-          .prepare(
-            `INSERT INTO tx_attachment (id, tx_id, file_name, stored_name, mime_type, size, created_at, device_id)
-             VALUES (?,?,?,?,?,?,?,?)`
-          )
-          .run(id, txId, fileName, storedName, mimeType, file.data.length, nowIso(), this.deviceId);
-        writeAudit(this.db, this.deviceId, 'tx', txId, 'attach', { attachmentId: id, fileName, size: file.data.length });
-      })();
+      await this.db.transaction(async (tx) => {
+        await tx.run(
+          `INSERT INTO tx_attachment (id, tx_id, file_name, stored_name, mime_type, size, created_at, device_id)
+           VALUES (?,?,?,?,?,?,?,?)`,
+          id, txId, fileName, storedName, mimeType, file.data.length, nowIso(), this.deviceId
+        );
+        await writeAudit(tx, this.deviceId, 'tx', txId, 'attach', { attachmentId: id, fileName, size: file.data.length });
+      });
     } catch (e) {
       try {
         unlinkSync(this.pathOf(storedName));
@@ -139,8 +138,8 @@ export class AttachmentService {
     return this.get(id);
   }
 
-  get(id: string): TransactionAttachment {
-    const row = this.db.prepare('SELECT * FROM tx_attachment WHERE id = ? AND deleted_at IS NULL').get(id) as AttachmentRow | undefined;
+  async get(id: string): Promise<TransactionAttachment> {
+    const row = await this.db.get<AttachmentRow>('SELECT * FROM tx_attachment WHERE id = ? AND deleted_at IS NULL', id);
     if (!row) throw new AppError('文件不存在', 404, 'NOT_FOUND');
     return toAttachment(row);
   }
@@ -149,18 +148,18 @@ export class AttachmentService {
    * 「删除」流水文件 = 软删除（与批次文件一致）：只标记 deleted_at 并写审计，记录与磁盘文件保留。
    * 之后列表、下载都不再返回它，也不占用「最多 20 个」的名额。整笔流水被删除时才会连文件一并清理。
    */
-  remove(id: string): TransactionAttachment {
-    const cur = this.get(id);
-    this.db.transaction(() => {
-      this.db.prepare('UPDATE tx_attachment SET deleted_at = ? WHERE id = ?').run(nowIso(), id);
-      writeAudit(this.db, this.deviceId, 'tx', cur.txId, 'detach', { attachmentId: id, fileName: cur.fileName, size: cur.size });
-    })();
+  async remove(id: string): Promise<TransactionAttachment> {
+    const cur = await this.get(id);
+    await this.db.transaction(async (tx) => {
+      await tx.run('UPDATE tx_attachment SET deleted_at = ? WHERE id = ?', nowIso(), id);
+      await writeAudit(tx, this.deviceId, 'tx', cur.txId, 'detach', { attachmentId: id, fileName: cur.fileName, size: cur.size });
+    });
     return cur;
   }
 
   /** 打开文件内容用于下载/预览：返回元数据、读取流与是否可内联预览 */
-  open(id: string): { meta: TransactionAttachment; stream: NodeJS.ReadableStream; inline: boolean } {
-    const row = this.db.prepare('SELECT * FROM tx_attachment WHERE id = ? AND deleted_at IS NULL').get(id) as AttachmentRow | undefined;
+  async open(id: string): Promise<{ meta: TransactionAttachment; stream: NodeJS.ReadableStream; inline: boolean }> {
+    const row = await this.db.get<AttachmentRow>('SELECT * FROM tx_attachment WHERE id = ? AND deleted_at IS NULL', id);
     if (!row) throw new AppError('文件不存在', 404, 'NOT_FOUND');
     const path = this.pathOf(row.stored_name);
     if (!existsSync(path)) throw new AppError('文件已丢失（磁盘上找不到该文件）', 404, 'FILE_MISSING');
@@ -169,30 +168,30 @@ export class AttachmentService {
 
   // ---------- 批次的相关文件（batch_attachment），与流水附件共用同一个磁盘目录 ----------
 
-  private assertBatchExists(batchId: string): void {
-    if (!this.db.prepare('SELECT 1 FROM batch WHERE id = ?').get(batchId)) throw new AppError('批次不存在', 404, 'NOT_FOUND');
+  private async assertBatchExists(batchId: string): Promise<void> {
+    if (!(await this.db.get('SELECT 1 AS x FROM batch WHERE id = ?', batchId))) throw new AppError('批次不存在', 404, 'NOT_FOUND');
   }
 
-  listForBatch(batchId: string): BatchAttachment[] {
-    this.assertBatchExists(batchId);
-    return (
-      this.db
-        .prepare('SELECT * FROM batch_attachment WHERE batch_id = ? AND deleted_at IS NULL ORDER BY created_at, rowid')
-        .all(batchId) as BatchAttachmentRow[]
-    ).map(toBatchAttachment);
+  async listForBatch(batchId: string): Promise<BatchAttachment[]> {
+    await this.assertBatchExists(batchId);
+    const rows = await this.db.all<BatchAttachmentRow>(
+      'SELECT * FROM batch_attachment WHERE batch_id = ? AND deleted_at IS NULL ORDER BY created_at, seq',
+      batchId
+    );
+    return rows.map(toBatchAttachment);
   }
 
   /** 给批次添加一个附件：落盘与事务/回滚策略同 add() */
-  addToBatch(batchId: string, file: { fileName: string; mimeType: string; data: Buffer }): BatchAttachment {
-    this.assertBatchExists(batchId);
-    assertBatchWritable(this.db, batchId); // 存档批次不能再上传文件
+  async addToBatch(batchId: string, file: { fileName: string; mimeType: string; data: Buffer }): Promise<BatchAttachment> {
+    await this.assertBatchExists(batchId);
+    await assertBatchWritable(this.db, batchId); // 存档批次不能再上传文件
     if (file.data.length === 0) throw new AppError('文件内容为空', 400, 'VALIDATION');
     if (file.data.length > MAX_ATTACHMENT_BYTES) {
       throw new AppError(`文件过大，单个文件不能超过 ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB`, 413, 'FILE_TOO_LARGE');
     }
     const count = (
-      this.db.prepare('SELECT COUNT(*) AS c FROM batch_attachment WHERE batch_id = ? AND deleted_at IS NULL').get(batchId) as { c: number }
-    ).c;
+      await this.db.get<{ c: number }>('SELECT COUNT(*) AS c FROM batch_attachment WHERE batch_id = ? AND deleted_at IS NULL', batchId)
+    )!.c;
     if (count >= MAX_ATTACHMENTS_PER_TX) {
       throw new AppError(`一个批次最多上传 ${MAX_ATTACHMENTS_PER_TX} 个文件`, 400, 'TOO_MANY_ATTACHMENTS');
     }
@@ -205,15 +204,17 @@ export class AttachmentService {
     mkdirSync(this.dir, { recursive: true });
     writeFileSync(this.pathOf(storedName), file.data);
     try {
-      this.db.transaction(() => {
-        this.db
-          .prepare(
-            `INSERT INTO batch_attachment (id, batch_id, file_name, stored_name, mime_type, size, created_at, device_id)
-             VALUES (?,?,?,?,?,?,?,?)`
-          )
-          .run(id, batchId, fileName, storedName, mimeType, file.data.length, nowIso(), this.deviceId);
-        writeAudit(this.db, this.deviceId, 'batch', batchId, 'attach', { attachmentId: id, fileName, size: file.data.length });
-      })();
+      await this.db.transaction(async (tx) => {
+        // 事务内重新检查存档状态并锁住批次行：避免「检查通过 → 别人同时存档 → 仍写入」的竞态
+        await tx.get('SELECT id FROM batch WHERE id = ? FOR UPDATE', batchId);
+        await assertBatchWritable(tx, batchId);
+        await tx.run(
+          `INSERT INTO batch_attachment (id, batch_id, file_name, stored_name, mime_type, size, created_at, device_id)
+           VALUES (?,?,?,?,?,?,?,?)`,
+          id, batchId, fileName, storedName, mimeType, file.data.length, nowIso(), this.deviceId
+        );
+        await writeAudit(tx, this.deviceId, 'batch', batchId, 'attach', { attachmentId: id, fileName, size: file.data.length });
+      });
     } catch (e) {
       try {
         unlinkSync(this.pathOf(storedName));
@@ -225,10 +226,8 @@ export class AttachmentService {
     return this.getBatchAttachment(id);
   }
 
-  getBatchAttachment(id: string): BatchAttachment {
-    const row = this.db.prepare('SELECT * FROM batch_attachment WHERE id = ? AND deleted_at IS NULL').get(id) as
-      | BatchAttachmentRow
-      | undefined;
+  async getBatchAttachment(id: string): Promise<BatchAttachment> {
+    const row = await this.db.get<BatchAttachmentRow>('SELECT * FROM batch_attachment WHERE id = ? AND deleted_at IS NULL', id);
     if (!row) throw new AppError('文件不存在', 404, 'NOT_FOUND');
     return toBatchAttachment(row);
   }
@@ -237,24 +236,23 @@ export class AttachmentService {
    * 「删除」批次文件 = 软删除：只标记 deleted_at 并写审计，记录与磁盘文件都保留（不物理删除财务数据）。
    * 之后列表、下载都不再返回它，也不占用「最多 20 个」的名额。
    */
-  removeBatchAttachment(id: string): BatchAttachment {
-    const cur = this.getBatchAttachment(id);
-    assertBatchWritable(this.db, cur.batchId); // 存档批次不能再删除文件
-    this.db.transaction(() => {
-      this.db.prepare('UPDATE batch_attachment SET deleted_at = ? WHERE id = ?').run(nowIso(), id);
-      writeAudit(this.db, this.deviceId, 'batch', cur.batchId, 'detach', {
+  async removeBatchAttachment(id: string): Promise<BatchAttachment> {
+    const cur = await this.getBatchAttachment(id);
+    await this.db.transaction(async (tx) => {
+      await tx.get('SELECT id FROM batch WHERE id = ? FOR UPDATE', cur.batchId);
+      await assertBatchWritable(tx, cur.batchId); // 存档批次不能再删除文件
+      await tx.run('UPDATE batch_attachment SET deleted_at = ? WHERE id = ?', nowIso(), id);
+      await writeAudit(tx, this.deviceId, 'batch', cur.batchId, 'detach', {
         attachmentId: id,
         fileName: cur.fileName,
         size: cur.size
       });
-    })();
+    });
     return cur;
   }
 
-  openBatchAttachment(id: string): { meta: BatchAttachment; stream: NodeJS.ReadableStream; inline: boolean } {
-    const row = this.db.prepare('SELECT * FROM batch_attachment WHERE id = ? AND deleted_at IS NULL').get(id) as
-      | BatchAttachmentRow
-      | undefined;
+  async openBatchAttachment(id: string): Promise<{ meta: BatchAttachment; stream: NodeJS.ReadableStream; inline: boolean }> {
+    const row = await this.db.get<BatchAttachmentRow>('SELECT * FROM batch_attachment WHERE id = ? AND deleted_at IS NULL', id);
     if (!row) throw new AppError('文件不存在', 404, 'NOT_FOUND');
     const path = this.pathOf(row.stored_name);
     if (!existsSync(path)) throw new AppError('文件已丢失（磁盘上找不到该文件）', 404, 'FILE_MISSING');

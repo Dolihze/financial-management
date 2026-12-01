@@ -55,117 +55,107 @@ export class CategoryService {
   ) {}
 
   /** 首次启动时写入默认分类 */
-  seedDefaults(): void {
-    const count = (this.db.prepare('SELECT COUNT(*) AS c FROM category').get() as { c: number }).c;
+  async seedDefaults(): Promise<void> {
+    const count = (await this.db.get<{ c: number }>('SELECT COUNT(*) AS c FROM category'))!.c;
     if (count > 0) return;
-    const insert = this.db.prepare(
-      'INSERT INTO category (id,name,kind,parent_id,created_at,builtin,sort_order) VALUES (?,?,?,NULL,?,?,?)'
-    );
-    this.db.transaction(() => {
+    await this.db.transaction(async (tx) => {
       for (const group of DEFAULT_CATEGORIES) {
-        group.names.forEach((name, i) => insert.run(newId(), name, group.kind, nowIso(), 1, i + 1));
+        for (const [i, name] of group.names.entries()) {
+          await tx.run(
+            'INSERT INTO category (id,name,kind,parent_id,created_at,builtin,sort_order) VALUES (?,?,?,NULL,?,?,?)',
+            newId(), name, group.kind, nowIso(), 1, i + 1
+          );
+        }
       }
-    })();
+    });
   }
 
   /** 列出可选分类（已归档的不返回） */
-  list(): Category[] {
-    return (
-      this.db
-        .prepare(
-          `SELECT c.id,c.name,c.kind,c.parent_id,c.builtin,
-                  (SELECT COUNT(*) FROM tx t WHERE t.category_id = c.id) AS usage
-           FROM category c WHERE c.archived = 0 ORDER BY c.kind, c.builtin DESC, c.sort_order ASC, c.created_at DESC, c.rowid DESC`
-        )
-        .all() as CategoryRow[]
-    ).map(toCategory);
+  async list(): Promise<Category[]> {
+    const rows = await this.db.all<CategoryRow>(
+      `SELECT c.id,c.name,c.kind,c.parent_id,c.builtin,
+              (SELECT COUNT(*) FROM tx t WHERE t.category_id = c.id) AS usage
+       FROM category c WHERE c.archived = 0 ORDER BY c.kind, c.builtin DESC, c.sort_order ASC, c.created_at DESC, c.seq DESC`
+    );
+    return rows.map(toCategory);
   }
 
-  create(input: { name: string; kind: 'income' | 'expense'; parentId?: string | null }): Category {
+  async create(input: { name: string; kind: 'income' | 'expense'; parentId?: string | null }): Promise<Category> {
     const name = input.name.trim();
-    this.assertNameFree(input.kind, name);
+    await this.assertNameFree(input.kind, name);
     const id = newId();
-    this.db.transaction(() => {
-      this.db
-        .prepare('INSERT INTO category (id,name,kind,parent_id,created_at) VALUES (?,?,?,?,?)')
-        .run(id, name, input.kind, input.parentId ?? null, nowIso());
-      writeAudit(this.db, this.deviceId, 'category', id, 'create', { name, kind: input.kind });
-    })();
+    await this.db.transaction(async (tx) => {
+      await tx.run('INSERT INTO category (id,name,kind,parent_id,created_at) VALUES (?,?,?,?,?)', id, name, input.kind, input.parentId ?? null, nowIso());
+      await writeAudit(tx, this.deviceId, 'category', id, 'create', { name, kind: input.kind });
+    });
     return this.get(id);
   }
 
   /** 取一个可操作（未归档、非内置）的分类 */
-  private getEditable(id: string, action: '编辑' | '删除'): Category {
-    const row = this.db.prepare(`SELECT ${COLUMNS}, archived FROM category WHERE id = ?`).get(id) as
-      | (CategoryRow & { archived: number })
-      | undefined;
+  private async getEditable(id: string, action: '编辑' | '删除'): Promise<Category> {
+    const row = await this.db.get<CategoryRow & { archived: number }>(`SELECT ${COLUMNS}, archived FROM category WHERE id = ?`, id);
     if (!row || row.archived === 1) throw new AppError('分类不存在', 404, 'NOT_FOUND');
     if (row.builtin === 1) throw new AppError(`内置分类不可${action}`, 403, 'BUILTIN_READONLY');
     return toCategory(row);
   }
 
   /** 该分类被多少笔流水使用（含已作废，因为删除会一并改挂） */
-  usageCount(id: string): number {
-    return (this.db.prepare('SELECT COUNT(*) AS c FROM tx WHERE category_id = ?').get(id) as { c: number }).c;
+  async usageCount(id: string): Promise<number> {
+    return (await this.db.get<{ c: number }>('SELECT COUNT(*) AS c FROM tx WHERE category_id = ?', id))!.c;
   }
 
   /**
    * 删除分类（归档式，不物理删除）：已使用该分类的流水改挂到同类型的内置兜底分类（收入=「其他收入」），
    * 然后把分类归档；写审计。返回被改挂的流水数。内置分类不可删除。
    */
-  remove(id: string): { movedTransactions: number } {
-    const cur = this.getEditable(id, '删除');
-    const fallback = this.db
-      .prepare('SELECT id FROM category WHERE kind = ? AND name = ? AND builtin = 1 AND archived = 0')
-      .get(cur.kind, FALLBACK_CATEGORY_NAME[cur.kind]) as { id: string } | undefined;
-    const used = this.usageCount(id);
+  async remove(id: string): Promise<{ movedTransactions: number }> {
+    const cur = await this.getEditable(id, '删除');
+    const fallback = await this.db.get<{ id: string }>(
+      'SELECT id FROM category WHERE kind = ? AND name = ? AND builtin = 1 AND archived = 0',
+      cur.kind, FALLBACK_CATEGORY_NAME[cur.kind]
+    );
+    const used = await this.usageCount(id);
     if (used > 0 && !fallback) throw new AppError('缺少兜底分类，无法删除已被使用的分类', 409, 'NO_FALLBACK');
-    this.db.transaction(() => {
+    await this.db.transaction(async (tx) => {
       if (used > 0) {
-        this.db
-          .prepare('UPDATE tx SET category_id = ?, updated_at = ?, version = version + 1 WHERE category_id = ?')
-          .run(fallback!.id, nowIso(), id);
+        await tx.run('UPDATE tx SET category_id = ?, updated_at = ?, version = version + 1 WHERE category_id = ?', fallback!.id, nowIso(), id);
       }
-      this.db.prepare('UPDATE category SET archived = 1 WHERE id = ?').run(id);
-      writeAudit(this.db, this.deviceId, 'category', id, 'delete', {
+      await tx.run('UPDATE category SET archived = 1 WHERE id = ?', id);
+      await writeAudit(tx, this.deviceId, 'category', id, 'delete', {
         name: cur.name,
         movedTransactions: used,
         movedTo: used > 0 ? fallback!.id : null
       });
-    })();
+    });
     return { movedTransactions: used };
   }
 
   /** 重命名分类；内置分类不可编辑 */
-  update(id: string, input: { name: string }): Category {
-    const cur = this.getEditable(id, '编辑');
+  async update(id: string, input: { name: string }): Promise<Category> {
+    const cur = await this.getEditable(id, '编辑');
     const name = input.name.trim();
-    if (name !== cur.name) this.assertNameFree(cur.kind, name);
-    this.db.transaction(() => {
-      this.db.prepare('UPDATE category SET name = ? WHERE id = ?').run(name, id);
-      writeAudit(this.db, this.deviceId, 'category', id, 'update', { from: cur.name, to: name });
-    })();
+    if (name !== cur.name) await this.assertNameFree(cur.kind, name);
+    await this.db.transaction(async (tx) => {
+      await tx.run('UPDATE category SET name = ? WHERE id = ?', name, id);
+      await writeAudit(tx, this.deviceId, 'category', id, 'update', { from: cur.name, to: name });
+    });
     return this.get(id);
   }
 
-  get(id: string): Category {
-    const row = this.db.prepare(`SELECT ${COLUMNS} FROM category WHERE id = ?`).get(id) as CategoryRow | undefined;
+  async get(id: string): Promise<Category> {
+    const row = await this.db.get<CategoryRow>(`SELECT ${COLUMNS} FROM category WHERE id = ?`, id);
     if (!row) throw new AppError('分类不存在', 404, 'NOT_FOUND');
     return toCategory(row);
   }
 
-  findByName(kind: 'income' | 'expense', name: string): Category | undefined {
-    const row = this.db
-      .prepare(`SELECT ${COLUMNS} FROM category WHERE kind = ? AND name = ? AND archived = 0`)
-      .get(kind, name) as CategoryRow | undefined;
+  async findByName(kind: 'income' | 'expense', name: string): Promise<Category | undefined> {
+    const row = await this.db.get<CategoryRow>(`SELECT ${COLUMNS} FROM category WHERE kind = ? AND name = ? AND archived = 0`, kind, name);
     return row ? toCategory(row) : undefined;
   }
 
-  private assertNameFree(kind: 'income' | 'expense', name: string): void {
+  private async assertNameFree(kind: 'income' | 'expense', name: string): Promise<void> {
     if (!name) throw new AppError('分类名称不能为空');
-    const dup = this.db.prepare('SELECT archived FROM category WHERE kind = ? AND name = ?').get(kind, name) as
-      | { archived: number }
-      | undefined;
+    const dup = await this.db.get<{ archived: number }>('SELECT archived FROM category WHERE kind = ? AND name = ?', kind, name);
     if (dup) {
       throw new AppError(dup.archived ? `分类名称已被历史分类占用: ${name}，请换一个名称` : `分类已存在: ${name}`, 409, 'DUPLICATE');
     }

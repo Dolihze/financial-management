@@ -1,5 +1,5 @@
 import { batchTitleOf, type Contract, type ContractDetail, type CreateContractInput, type ProjectArea, type UpdateContractInput } from '@fm/shared';
-import type { Db } from '../db/database';
+import { isUniqueViolation, type Db, type Queryable } from '../db/database';
 import { AppError, newId, nowIso } from '../utils';
 import { writeAudit } from './audit';
 import { UNBATCHED_NO } from './batchService';
@@ -29,6 +29,9 @@ const CONTRACT_SELECT = `SELECT c.id, c.contract_no, c.batch_id, b.area, b.batch
  * - 是否结算由项目的合同字段是否有值决定：归入合同 = 变为已结算项目。归入本身不入账；
  *   企信实收的入账在编辑项目里把「企信收到钱」切换为是时才发生（见 ProjectService）。
  * - 删除合同：不物理删除，归档合同，并清空其下项目的合同归属与批次号（项目回到未结算）。
+ *
+ * 并发：写事务内会先锁住相关批次行（SELECT ... FOR UPDATE）再重新检查存档状态，
+ * 避免「检查通过 → 别人同时存档 → 仍然写入」的竞态；项目被同时归入两个合同由事务内的行锁 + 重新校验兜底。
  */
 export class ContractService {
   constructor(
@@ -37,18 +40,18 @@ export class ContractService {
   ) {}
 
 
-  private summaryOf(row: ContractRow): Contract {
-    const agg = this.db
-      .prepare(
-        `SELECT COALESCE(SUM(contract_price), 0) AS total, COALESCE(SUM(qx_received), 0) AS qxReceived,
-                COALESCE(SUM(qx_profit), 0) AS qxProfit, COUNT(*) AS n
-         FROM project WHERE contract_id = ? AND archived = 0`
-      )
-      .get(row.id) as { total: number; qxReceived: number; qxProfit: number; n: number };
+  private async summaryOf(row: ContractRow, db: Queryable = this.db): Promise<Contract> {
+    const agg = (await db.get<{ total: number; qxReceived: number; qxProfit: number; n: number }>(
+      `SELECT COALESCE(SUM(contract_price), 0) AS total, COALESCE(SUM(qx_received), 0) AS "qxReceived",
+              COALESCE(SUM(qx_profit), 0) AS "qxProfit", COUNT(*) AS n
+       FROM project WHERE contract_id = ? AND archived = 0`,
+      row.id
+    ))!;
     const regions = (
-      this.db
-        .prepare("SELECT DISTINCT region FROM project WHERE contract_id = ? AND archived = 0 AND region <> '' ORDER BY region")
-        .all(row.id) as Array<{ region: string }>
+      await db.all<{ region: string }>(
+        "SELECT DISTINCT region FROM project WHERE contract_id = ? AND archived = 0 AND region <> '' ORDER BY region",
+        row.id
+      )
     ).map((r) => r.region);
     return {
       id: row.id,
@@ -70,8 +73,8 @@ export class ContractService {
   /**
    * 合同列表；传 batchId 时只返回该批次下的合同（批次必须存在）；传 area 只返回属于该区域批次下的合同。
    */
-  list(batchId?: string, area?: ProjectArea): Contract[] {
-    if (batchId !== undefined) this.assertBatchExists(batchId);
+  async list(batchId?: string, area?: ProjectArea): Promise<Contract[]> {
+    if (batchId !== undefined) await this.assertBatchExists(batchId);
     const conds = ['c.archived = 0'];
     const args: string[] = [];
     if (batchId !== undefined) {
@@ -82,42 +85,36 @@ export class ContractService {
       conds.push('b.area = ?');
       args.push(area);
     }
-    const rows = this.db
-      .prepare(`${CONTRACT_SELECT} WHERE ${conds.join(' AND ')} ORDER BY c.created_at DESC, c.rowid DESC`)
-      .all(...args) as ContractRow[];
-    return rows.map((r) => this.summaryOf(r));
+    const rows = await this.db.all<ContractRow>(`${CONTRACT_SELECT} WHERE ${conds.join(' AND ')} ORDER BY c.created_at DESC, c.seq DESC`, ...args);
+    return Promise.all(rows.map((r) => this.summaryOf(r)));
   }
 
-  private row(id: string): ContractRow {
-    const r = this.db.prepare(`${CONTRACT_SELECT} WHERE c.id = ? AND c.archived = 0`).get(id) as ContractRow | undefined;
+  private async row(id: string, db: Queryable = this.db): Promise<ContractRow> {
+    const r = await db.get<ContractRow>(`${CONTRACT_SELECT} WHERE c.id = ? AND c.archived = 0`, id);
     if (!r) throw new AppError('合同不存在', 404, 'NOT_FOUND');
     return r;
   }
 
-  get(id: string): ContractDetail {
-    const row = this.row(id);
-    const projects = this.db
-      .prepare(
-        `SELECT id, name, batch_no AS batchNo, region, contract_price AS contractPrice
-         FROM project WHERE contract_id = ? AND archived = 0 ORDER BY created_at DESC, rowid DESC`
-      )
-      .all(id) as ContractDetail['projects'];
-    return { ...this.summaryOf(row), projects };
+  async get(id: string, db: Queryable = this.db): Promise<ContractDetail> {
+    const row = await this.row(id, db);
+    const projects = await db.all<ContractDetail['projects'][number]>(
+      `SELECT id, name, batch_no AS "batchNo", region, contract_price AS "contractPrice"
+       FROM project WHERE contract_id = ? AND archived = 0 ORDER BY created_at DESC, seq DESC`,
+      id
+    );
+    return { ...(await this.summaryOf(row, db)), projects };
   }
 
-  private assertBatchExists(batchId: string): { id: string; area: ProjectArea; batchNo: number } {
-    const b = this.db.prepare('SELECT id, area, batch_no FROM batch WHERE id = ? AND archived = 0').get(batchId) as
-      | { id: string; area: ProjectArea; batch_no: number }
-      | undefined;
+  private async assertBatchExists(batchId: string, db: Queryable = this.db): Promise<{ id: string; area: ProjectArea; batchNo: number }> {
+    const b = await db.get<{ id: string; area: ProjectArea; batch_no: number }>('SELECT id, area, batch_no FROM batch WHERE id = ? AND archived = 0', batchId);
     if (!b) throw new AppError('批次不存在', 404, 'NOT_FOUND');
     return { id: b.id, area: b.area, batchNo: b.batch_no };
   }
 
   /** 严格一致：合同所属批次的区域，必须与其下每个项目的区域相同（甘肃电信的批次只能放甘肃电信项目，安徽铁通同理） */
-  private assertProjectsInArea(batch: { area: ProjectArea; batchNo: number }, projects: Array<{ projectId: string }>): void {
-    const find = this.db.prepare('SELECT name, area FROM project WHERE id = ? AND archived = 0');
+  private async assertProjectsInArea(db: Queryable, batch: { area: ProjectArea; batchNo: number }, projects: Array<{ projectId: string }>): Promise<void> {
     for (const p of projects) {
-      const hit = find.get(p.projectId) as { name: string; area: ProjectArea } | undefined;
+      const hit = await db.get<{ name: string; area: ProjectArea }>('SELECT name, area FROM project WHERE id = ? AND archived = 0', p.projectId);
       if (hit && hit.area !== batch.area) {
         throw new AppError(
           `项目「${hit.name}」属于${hit.area}，不能放进${batch.area}的「${batchTitleOf(batch.area, batch.batchNo)}」`,
@@ -150,55 +147,72 @@ export class ContractService {
     }
   }
 
-  private assertContractNoFree(contractNo: string, exceptId?: string): void {
-    const clash = this.db
-      .prepare('SELECT 1 FROM contract WHERE contract_no = ? AND archived = 0 AND id <> ?')
-      .get(contractNo, exceptId ?? '');
+  private async assertContractNoFree(contractNo: string, exceptId?: string, db: Queryable = this.db): Promise<void> {
+    const clash = await db.get('SELECT 1 AS x FROM contract WHERE contract_no = ? AND archived = 0 AND id <> ?', contractNo, exceptId ?? '');
     if (clash) throw new AppError(`合同编号「${contractNo}」已存在`, 409, 'DUPLICATE_CONTRACT_NO');
   }
 
   /**
    * 校验待归入合同的项目：必须存在、未归档、尚未归入任何合同（未归入合同 = 未结算）。
-   * 在事务内调用，先全部校验再写库。归入合同不入账。
+   * 在事务内调用：先对这些项目行加锁（按 id 排序避免死锁）再校验，防止同一项目被并发归入两个合同。归入合同不入账。
    */
-  private assertProjectsAttachable(projects: Array<{ projectId: string }>): void {
-    const find = this.db.prepare('SELECT name, contract_id AS contractId FROM project WHERE id = ? AND archived = 0');
+  private async assertProjectsAttachable(tx: Queryable, projects: Array<{ projectId: string }>): Promise<void> {
+    const ids = projects.map((p) => p.projectId).sort();
+    if (ids.length) await tx.all('SELECT id FROM project WHERE id = ANY(?) ORDER BY id FOR UPDATE', ids);
     for (const p of projects) {
-      const hit = find.get(p.projectId) as { name: string; contractId: string | null } | undefined;
+      const hit = await tx.get<{ name: string; contractId: string | null }>('SELECT name, contract_id AS "contractId" FROM project WHERE id = ? AND archived = 0', p.projectId);
       if (!hit) throw new AppError('所选项目不存在', 404, 'NOT_FOUND');
       if (hit.contractId) throw new AppError(`项目「${hit.name}」已归入其他合同`, 409, 'PROJECT_ALREADY_IN_CONTRACT');
     }
   }
 
+  /** 事务内锁住批次行并重新检查它没有被存档（先锁后查，避免与并发存档交错） */
+  private async lockWritableBatch(tx: Queryable, batchId: string): Promise<void> {
+    await tx.get('SELECT id FROM batch WHERE id = ? FOR UPDATE', batchId);
+    await assertBatchWritable(tx, batchId);
+  }
+
   /** 新增合同：归属某个批次，挑选未结算项目并设置各自的合同价；归入合同不入账，整个过程一个事务 */
-  create(input: CreateContractInput): ContractDetail {
+  async create(input: CreateContractInput): Promise<ContractDetail> {
     const contractNo = input.contractNo.trim();
     if (!contractNo) throw new AppError('合同编号不能为空', 400, 'VALIDATION');
     if (input.projects.length === 0) throw new AppError('请至少选择一个未结算项目加入合同', 400, 'VALIDATION');
     this.assertNoDuplicateProjects(input.projects);
     this.assertTotalInRange(input.projects);
-    this.assertContractNoFree(contractNo);
-    const batch = this.assertBatchExists(input.batchId);
-    assertBatchWritable(this.db, batch.id); // 不能往已存档的批次里新增合同
+    await this.assertContractNoFree(contractNo);
+    const batch = await this.assertBatchExists(input.batchId);
+    await assertBatchWritable(this.db, batch.id); // 不能往已存档的批次里新增合同
 
     const now = nowIso();
     const id = newId();
-    this.db.transaction(() => {
+    await this.db.transaction(async (tx) => {
+      await this.lockWritableBatch(tx, batch.id);
       // 先校验所有项目都存在、未归档、尚未归入合同，且区域与批次一致，再写库
-      this.assertProjectsAttachable(input.projects);
-      this.assertProjectsInArea(batch, input.projects);
-      this.db
-        .prepare('INSERT INTO contract (id, contract_no, batch_id, note, archived, created_at, updated_at, device_id) VALUES (?,?,?,?,0,?,?,?)')
-        .run(id, contractNo, batch.id, (input.note ?? '').trim(), now, now, this.deviceId);
-      const attach = this.db.prepare(
-        'UPDATE project SET contract_id = ?, contract_no = ?, batch_no = ?, contract_price = ?, updated_at = ? WHERE id = ?'
-      );
+      await this.assertProjectsAttachable(tx, input.projects);
+      await this.assertProjectsInArea(tx, batch, input.projects);
+      try {
+        await tx.transaction((sp) =>
+          sp.run(
+            'INSERT INTO contract (id, contract_no, batch_id, note, archived, created_at, updated_at, device_id) VALUES (?,?,?,?,0,?,?,?)',
+            id, contractNo, batch.id, (input.note ?? '').trim(), now, now, this.deviceId
+          )
+        );
+      } catch (e) {
+        // 并发创建同编号合同：由部分唯一索引兜底
+        if (isUniqueViolation(e)) throw new AppError(`合同编号「${contractNo}」已存在`, 409, 'DUPLICATE_CONTRACT_NO');
+        throw e;
+      }
       const pb = this.projectBatchNo(batch.batchNo);
-      for (const p of input.projects) attach.run(id, contractNo, pb, p.contractPrice, now, p.projectId);
-      writeAudit(this.db, this.deviceId, 'contract', id, 'create', {
+      for (const p of input.projects) {
+        await tx.run(
+          'UPDATE project SET contract_id = ?, contract_no = ?, batch_no = ?, contract_price = ?, updated_at = ? WHERE id = ?',
+          id, contractNo, pb, p.contractPrice, now, p.projectId
+        );
+      }
+      await writeAudit(tx, this.deviceId, 'contract', id, 'create', {
         contractNo, batchId: batch.id, batchNo: batch.batchNo, note: (input.note ?? '').trim(), projects: input.projects
       });
-    })();
+    });
     return this.get(id);
   }
 
@@ -209,20 +223,20 @@ export class ContractService {
    * - 指定了不同的 batchId：合同连同其下项目一起移到该批次。
    * - 不在这里移除项目。整个过程一个事务，任一校验失败都不落库。
    */
-  update(id: string, input: UpdateContractInput): ContractDetail {
-    const current = this.get(id);
+  async update(id: string, input: UpdateContractInput): Promise<ContractDetail> {
+    const current = await this.get(id);
     const contractNo = input.contractNo.trim();
     if (!contractNo) throw new AppError('合同编号不能为空', 400, 'VALIDATION');
     // 备注省略 = 保持原值（如只加项目 / 改合同价的请求不会清掉备注）；传空字符串才是清空
     const note = input.note === undefined ? current.note : input.note.trim();
     this.assertNoDuplicateProjects(input.projects);
-    this.assertContractNoFree(contractNo, id);
+    await this.assertContractNoFree(contractNo, id);
     const batch =
-      input.batchId === undefined ? { id: current.batchId, area: current.area, batchNo: current.batchNo } : this.assertBatchExists(input.batchId);
+      input.batchId === undefined ? { id: current.batchId, area: current.area, batchNo: current.batchNo } : await this.assertBatchExists(input.batchId);
 
     // 合同原来所在的批次、要移去的目标批次都不能是存档批次
-    assertBatchWritable(this.db, current.batchId);
-    assertBatchWritable(this.db, batch.id);
+    await assertBatchWritable(this.db, current.batchId);
+    await assertBatchWritable(this.db, batch.id);
 
     const members = new Set(current.projects.map((p) => p.id));
     const existing = input.projects.filter((p) => members.has(p.projectId));
@@ -233,25 +247,35 @@ export class ContractService {
     this.assertTotalInRange([...input.projects, ...current.projects.filter((p) => !sent.has(p.id))]);
 
     const now = nowIso();
-    this.db.transaction(() => {
+    await this.db.transaction(async (tx) => {
+      // 锁住涉及的批次（按 id 排序，避免与别的事务死锁）后再重新检查存档状态
+      for (const batchId of [...new Set([current.batchId, batch.id])].sort()) await this.lockWritableBatch(tx, batchId);
       // 待加入的项目：先全部校验再写库
-      this.assertProjectsAttachable(added);
+      await this.assertProjectsAttachable(tx, added);
       // 区域严格一致：新加入的项目、以及随合同一起移动的已有项目，都必须与目标批次同一区域
-      this.assertProjectsInArea(batch, [...added, ...current.projects.map((p) => ({ projectId: p.id }))]);
+      await this.assertProjectsInArea(tx, batch, [...added, ...current.projects.map((p) => ({ projectId: p.id }))]);
 
-      this.db
-        .prepare('UPDATE contract SET contract_no = ?, batch_id = ?, note = ?, updated_at = ? WHERE id = ?')
-        .run(contractNo, batch.id, note, now, id);
-      const attach = this.db.prepare('UPDATE project SET contract_id = ?, contract_price = ?, updated_at = ? WHERE id = ?');
-      for (const p of added) attach.run(id, p.contractPrice, now, p.projectId);
+      try {
+        await tx.transaction((sp) =>
+          sp.run('UPDATE contract SET contract_no = ?, batch_id = ?, note = ?, updated_at = ? WHERE id = ?', contractNo, batch.id, note, now, id)
+        );
+      } catch (e) {
+        if (isUniqueViolation(e)) throw new AppError(`合同编号「${contractNo}」已存在`, 409, 'DUPLICATE_CONTRACT_NO');
+        throw e;
+      }
+      for (const p of added) {
+        await tx.run('UPDATE project SET contract_id = ?, contract_price = ?, updated_at = ? WHERE id = ?', id, p.contractPrice, now, p.projectId);
+      }
 
       // 合同编号文本、批次号同步到其下全部项目（含刚加入的）
-      this.db
-        .prepare('UPDATE project SET contract_no = ?, batch_no = ?, updated_at = ? WHERE contract_id = ? AND archived = 0')
-        .run(contractNo, this.projectBatchNo(batch.batchNo), now, id);
-      const setPrice = this.db.prepare('UPDATE project SET contract_price = ?, updated_at = ? WHERE id = ? AND contract_id = ?');
-      for (const p of existing) setPrice.run(p.contractPrice, now, p.projectId, id);
-      writeAudit(this.db, this.deviceId, 'contract', id, 'update', {
+      await tx.run(
+        'UPDATE project SET contract_no = ?, batch_no = ?, updated_at = ? WHERE contract_id = ? AND archived = 0',
+        contractNo, this.projectBatchNo(batch.batchNo), now, id
+      );
+      for (const p of existing) {
+        await tx.run('UPDATE project SET contract_price = ?, updated_at = ? WHERE id = ? AND contract_id = ?', p.contractPrice, now, p.projectId, id);
+      }
+      await writeAudit(tx, this.deviceId, 'contract', id, 'update', {
         before: {
           contractNo: current.contractNo,
           batchId: current.batchId,
@@ -261,7 +285,7 @@ export class ContractService {
         after: { contractNo, batchId: batch.id, note, projects: input.projects },
         addedProjects: added.map((p) => p.projectId)
       });
-    })();
+    });
     return this.get(id);
   }
 
@@ -270,18 +294,20 @@ export class ContractService {
    * 有项目时拒绝（409），避免一次删除悄悄把一批项目踢出合同；要删请先到合同里把项目删除。
    * 判断与写库在同一事务里，避免检查后又有项目被加入。
    */
-  archive(id: string): Contract {
-    const current = this.get(id);
-    assertBatchWritable(this.db, current.batchId);
+  async archive(id: string): Promise<Contract> {
+    const current = await this.get(id);
+    await assertBatchWritable(this.db, current.batchId);
     const now = nowIso();
-    this.db.transaction(() => {
-      const n = (this.db.prepare('SELECT COUNT(*) AS n FROM project WHERE contract_id = ? AND archived = 0').get(id) as { n: number }).n;
+    await this.db.transaction(async (tx) => {
+      await this.lockWritableBatch(tx, current.batchId);
+      await tx.get('SELECT id FROM contract WHERE id = ? FOR UPDATE', id);
+      const n = (await tx.get<{ n: number }>('SELECT COUNT(*) AS n FROM project WHERE contract_id = ? AND archived = 0', id))!.n;
       if (n > 0) {
         throw new AppError(`合同「${current.contractNo}」下还有 ${n} 个项目，不能删除。请先删除或处理其下的项目`, 409, 'CONTRACT_HAS_PROJECTS');
       }
-      this.db.prepare('UPDATE contract SET archived = 1, updated_at = ? WHERE id = ?').run(now, id);
-      writeAudit(this.db, this.deviceId, 'contract', id, 'archive', { contractNo: current.contractNo, batchNo: current.batchNo });
-    })();
+      await tx.run('UPDATE contract SET archived = 1, updated_at = ? WHERE id = ?', now, id);
+      await writeAudit(tx, this.deviceId, 'contract', id, 'archive', { contractNo: current.contractNo, batchNo: current.batchNo });
+    });
     return current;
   }
 }

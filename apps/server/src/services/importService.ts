@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import ExcelJS from 'exceljs';
 import { toCents, type CreateTransactionInput, type ImportBatch, type ImportPreviewResult, type ImportRowError } from '@fm/shared';
-import type { Db } from '../db/database';
+import type { Db, Queryable } from '../db/database';
 import { AppError, newId, nowIso } from '../utils';
 import { writeAudit } from './audit';
 import { CategoryService } from './categoryService';
@@ -89,20 +89,23 @@ export class ImportService {
     if (!ws) throw new AppError('Excel 中没有工作表');
 
     const accountByName = new Map(
-      (this.db.prepare('SELECT id,name FROM account WHERE archived = 0').all() as Array<{ id: string; name: string }>).map((a) => [
-        a.name,
-        a.id
-      ])
+      (await this.db.all<{ id: string; name: string }>('SELECT id,name FROM account WHERE archived = 0')).map((a) => [a.name, a.id])
     );
 
     const rows: ParsedRow[] = [];
     const errors: ImportRowError[] = [];
     let total = 0;
 
+    // eachRow 的回调是同步的，而逐行校验要查库（分类、往来单位）：先把各行单元格收集出来，再顺序处理
+    const sheetRows: Array<{ rowNumber: number; cells: ExcelJS.CellValue[] }> = [];
     ws.eachRow((excelRow, rowNumber) => {
       if (rowNumber === 1) return; // 表头
       const cells = IMPORT_HEADERS.map((_, i) => excelRow.getCell(i + 1).value);
       if (cells.every((c) => cellText(c) === '')) return; // 空行
+      sheetRows.push({ rowNumber, cells });
+    });
+
+    for (const { rowNumber, cells } of sheetRows) {
       total += 1;
       try {
         const occurredOn = normalizeDate(cells[0] ?? null);
@@ -117,14 +120,14 @@ export class ImportService {
         const categoryName = cellText(cells[4] ?? null);
         let categoryId: string | null = null;
         if (categoryName) {
-          const cat = this.categories.findByName(type, categoryName);
+          const cat = await this.categories.findByName(type, categoryName);
           if (!cat) throw new Error(`分类不存在: ${categoryName}`);
           categoryId = cat.id;
         }
         const counterpartyName = cellText(cells[5] ?? null);
         if (counterpartyName.length > 100) throw new Error('往来单位名称不能超过 100 个字符');
-        if (counterpartyName && !this.counterparties.findByName(counterpartyName)) {
-          const archived = this.db.prepare('SELECT 1 FROM counterparty WHERE name = ?').get(counterpartyName);
+        if (counterpartyName && !(await this.counterparties.findByName(counterpartyName))) {
+          const archived = await this.db.get('SELECT 1 AS x FROM counterparty WHERE name = ?', counterpartyName);
           if (archived) throw new Error(`往来单位「${counterpartyName}」已被删除，名称不可复用，请换一个名称`);
         }
         const input: CreateTransactionInput = {
@@ -144,21 +147,21 @@ export class ImportService {
       } catch (e) {
         errors.push({ row: rowNumber, message: e instanceof Error ? e.message : String(e) });
       }
-    });
+    }
     return { rows, errors, total };
   }
 
-  private existingFingerprints(fps: string[]): Set<string> {
-    const found = new Set<string>();
-    const stmt = this.db.prepare('SELECT 1 FROM tx WHERE fingerprint = ? LIMIT 1');
-    for (const fp of fps) if (stmt.get(fp)) found.add(fp);
-    return found;
+  /** 已存在于库中的指纹（一次查询，避免逐行 N 次查询） */
+  private async existingFingerprints(fps: string[], db: Queryable = this.db): Promise<Set<string>> {
+    if (fps.length === 0) return new Set();
+    const rows = await db.all<{ fingerprint: string }>('SELECT DISTINCT fingerprint FROM tx WHERE fingerprint = ANY(?)', [...new Set(fps)]);
+    return new Set(rows.map((r) => r.fingerprint));
   }
 
   /** 预览：不写库，返回有效/重复/错误统计 */
   async preview(buffer: Buffer): Promise<ImportPreviewResult> {
     const { rows, errors, total } = await this.parse(buffer);
-    const dupes = this.existingFingerprints(rows.map((r) => r.fingerprint));
+    const dupes = await this.existingFingerprints(rows.map((r) => r.fingerprint));
     return { total, valid: rows.length - dupes.size, duplicates: dupes.size, errors };
   }
 
@@ -168,63 +171,77 @@ export class ImportService {
     if (errors.length > 0) throw new AppError(`存在 ${errors.length} 行错误，请修正后重新导入`, 422, 'IMPORT_INVALID');
 
     const fileHash = createHash('sha256').update(buffer).digest('hex');
-    const sameFile = this.db
-      .prepare("SELECT 1 FROM import_batch WHERE file_hash = ? AND status = 'committed'")
-      .get(fileHash);
-    if (sameFile) throw new AppError('该文件已导入过，如需重新导入请先撤销原批次', 409, 'FILE_ALREADY_IMPORTED');
-
-    const dupes = this.existingFingerprints(rows.map((r) => r.fingerprint));
-    if (dupes.size > 0 && !opts.skipDuplicates) {
-      throw new AppError(`发现 ${dupes.size} 行与已有流水重复`, 409, 'IMPORT_DUPLICATES');
-    }
-    const toInsert = rows.filter((r) => !dupes.has(r.fingerprint));
-
     const batchId = newId();
-    this.db.transaction(() => {
-      this.db
-        .prepare(
-          'INSERT INTO import_batch (id,file_name,file_hash,row_count,imported_count,status,created_at) VALUES (?,?,?,?,?,?,?)'
-        )
-        .run(batchId, fileName, fileHash, total, toInsert.length, 'committed', nowIso());
+
+    await this.db.transaction(async (tx) => {
+      // 用「文件哈希」的事务级咨询锁串行化同一文件的并发导入：先到者提交后，后到者的检查就能看到它，避免同一文件被导入两次
+      await tx.run('SELECT pg_advisory_xact_lock(hashtext(?))', `import:${fileHash}`);
+      const sameFile = await tx.get("SELECT 1 AS x FROM import_batch WHERE file_hash = ? AND status = 'committed'", fileHash);
+      if (sameFile) throw new AppError('该文件已导入过，如需重新导入请先撤销原批次', 409, 'FILE_ALREADY_IMPORTED');
+
+      const dupes = await this.existingFingerprints(rows.map((r) => r.fingerprint), tx);
+      if (dupes.size > 0 && !opts.skipDuplicates) {
+        throw new AppError(`发现 ${dupes.size} 行与已有流水重复`, 409, 'IMPORT_DUPLICATES');
+      }
+      const toInsert = rows.filter((r) => !dupes.has(r.fingerprint));
+
+      await tx.run(
+        'INSERT INTO import_batch (id,file_name,file_hash,row_count,imported_count,status,created_at) VALUES (?,?,?,?,?,?,?)',
+        batchId, fileName, fileHash, total, toInsert.length, 'committed', nowIso()
+      );
       const cpIds = new Map<string, string>(); // 本批次内同名只创建一次
       for (const r of toInsert) {
         let counterpartyId: string | null = null;
         if (r.counterpartyName) {
           counterpartyId = cpIds.get(r.counterpartyName) ?? null;
           if (!counterpartyId) {
-            counterpartyId = (this.counterparties.findByName(r.counterpartyName) ?? this.counterparties.create({ name: r.counterpartyName })).id;
+            counterpartyId = await this.findOrCreateCounterparty(tx, r.counterpartyName);
             cpIds.set(r.counterpartyName, counterpartyId);
           }
         }
-        this.txService.insertWithinTx({ ...r.input, counterpartyId }, { importBatchId: batchId, fingerprint: r.fingerprint });
+        await this.txService.insertWithinTx(tx, { ...r.input, counterpartyId }, { importBatchId: batchId, fingerprint: r.fingerprint });
       }
-      writeAudit(this.db, this.deviceId, 'import_batch', batchId, 'commit', { fileName, imported: toInsert.length });
-    })();
+      await writeAudit(tx, this.deviceId, 'import_batch', batchId, 'commit', { fileName, imported: toInsert.length });
+    });
     return this.getBatch(batchId);
   }
 
+  /** 在导入事务内按名称取往来单位，没有就创建（与导入同一事务：整批回滚时新建的单位也一起回滚） */
+  private async findOrCreateCounterparty(tx: Queryable, name: string): Promise<string> {
+    const hit = await tx.get<{ id: string }>('SELECT id FROM counterparty WHERE name = ? AND archived = 0', name);
+    if (hit) return hit.id;
+    const id = newId();
+    await tx.run('INSERT INTO counterparty (id,name,created_at) VALUES (?,?,?)', id, name, nowIso());
+    await writeAudit(tx, this.deviceId, 'counterparty', id, 'create', { name });
+    return id;
+  }
+
   /** 撤销整批导入：批内所有交易删除（物理删除，逐笔写审计），导入批次记录保留并标记为已撤销 */
-  revert(batchId: string): ImportBatch {
-    const batch = this.getBatch(batchId);
+  async revert(batchId: string): Promise<ImportBatch> {
+    const batch = await this.getBatch(batchId);
     if (batch.status === 'reverted') throw new AppError('该批次已撤销', 409, 'ALREADY_REVERTED');
-    const files: string[] = [];
-    this.db.transaction(() => {
-      const ids = this.db.prepare('SELECT id FROM tx WHERE import_batch_id = ?').all(batchId) as Array<{ id: string }>;
-      for (const { id } of ids) files.push(...this.txService.removeWithinTx(id));
-      this.db.prepare("UPDATE import_batch SET status='reverted' WHERE id=?").run(batchId);
-      writeAudit(this.db, this.deviceId, 'import_batch', batchId, 'revert', { deleted: ids.length });
-    })();
+    const files = await this.db.transaction(async (tx) => {
+      // 锁住导入批次行并重新检查状态：避免两个并发的撤销请求重复删除
+      const cur = await tx.get<{ status: string }>('SELECT status FROM import_batch WHERE id = ? FOR UPDATE', batchId);
+      if (cur?.status === 'reverted') throw new AppError('该批次已撤销', 409, 'ALREADY_REVERTED');
+      const collected: string[] = [];
+      const ids = await tx.all<{ id: string }>('SELECT id FROM tx WHERE import_batch_id = ?', batchId);
+      for (const { id } of ids) collected.push(...(await this.txService.removeWithinTx(tx, id)));
+      await tx.run("UPDATE import_batch SET status='reverted' WHERE id=?", batchId);
+      await writeAudit(tx, this.deviceId, 'import_batch', batchId, 'revert', { deleted: ids.length });
+      return collected;
+    });
     this.txService.deleteFiles(files);
     return this.getBatch(batchId);
   }
 
-  listBatches(): ImportBatch[] {
-    const rows = this.db.prepare('SELECT * FROM import_batch ORDER BY created_at DESC').all() as Array<Record<string, unknown>>;
+  async listBatches(): Promise<ImportBatch[]> {
+    const rows = await this.db.all<Record<string, unknown>>('SELECT * FROM import_batch ORDER BY created_at DESC');
     return rows.map(this.toBatch);
   }
 
-  getBatch(id: string): ImportBatch {
-    const row = this.db.prepare('SELECT * FROM import_batch WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  async getBatch(id: string): Promise<ImportBatch> {
+    const row = await this.db.get<Record<string, unknown>>('SELECT * FROM import_batch WHERE id = ?', id);
     if (!row) throw new AppError('导入批次不存在', 404, 'NOT_FOUND');
     return this.toBatch(row);
   }

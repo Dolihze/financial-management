@@ -1,7 +1,7 @@
 import type { InjectOptions, LightMyRequestResponse } from 'fastify';
 import type { UserRole } from '@fm/shared';
 import { buildApp, type BuiltApp } from '../app';
-import { DEV_JWT_SECRET } from '../config';
+import { DEV_JWT_SECRET, type AppConfig } from '../config';
 import type { BlobStore } from '../services/blobStore';
 import { createTestDb, type TestDb } from './pg';
 import { autoVersion } from './autoVersion';
@@ -30,7 +30,7 @@ export interface TestApp extends BuiltApp {
  * 认证：应用里创建了一个管理员 `admin`，并把 `app.inject` 包装成「请求没带 Authorization 就自动用管理员 token」，
  * 这样几百个业务用例不必逐个处理登录；要测匿名 / 其他角色，用 `ctx.injectAs(token, opts)`。
  */
-export async function buildTestApp(opts: { attachmentsDir?: string; blobStore?: BlobStore } = {}): Promise<TestApp> {
+export async function buildTestApp(opts: { attachmentsDir?: string; blobStore?: BlobStore; authRateLimit?: AppConfig['authRateLimit'] } = {}): Promise<TestApp> {
   const t: TestDb = await createTestDb();
   const built = await buildApp(
     {
@@ -41,7 +41,8 @@ export async function buildTestApp(opts: { attachmentsDir?: string; blobStore?: 
       secureCookie: false,
       trustProxy: false, corsOrigins: [],
       ...(opts.attachmentsDir ? { attachmentsDir: opts.attachmentsDir } : {}),
-      ...(opts.blobStore ? { blobStore: opts.blobStore } : {})
+      ...(opts.blobStore ? { blobStore: opts.blobStore } : {}),
+      ...(opts.authRateLimit ? { authRateLimit: opts.authRateLimit } : {})
     },
     { db: t.db }
   );

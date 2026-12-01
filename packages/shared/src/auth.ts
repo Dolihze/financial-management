@@ -46,6 +46,8 @@ export interface UserAccount extends CurrentUser {
   active: boolean;
   /** 在线会话数（未过期未撤销） */
   sessionCount: number;
+  /** 当前是否因连续输错密码被临时锁定（管理员可手动解锁） */
+  locked: boolean;
   createdAt: string;
   updatedAt: string;
   version: number;

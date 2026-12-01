@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { access, actorOf } from '../auth/plugin';
 import type { AuthService, Tokens } from '../auth/authService';
+import { RateLimiter } from '../auth/rateLimiter';
 import { REFRESH_TTL_MS } from '../auth/tokens';
 import { AppError } from '../utils';
 
@@ -49,9 +50,28 @@ const resetPasswordSchema = z.object({
 export interface AuthRouteOptions {
   /** Cookie 是否加 Secure（HTTPS 部署时必须为 true；本机 http 开发为 false） */
   secureCookie: boolean;
+  /** 登录 / 刷新接口的按 IP 限流（缺省用 DEFAULT_AUTH_RATE_LIMIT；测试可注入更小的窗口） */
+  rateLimit?: { loginMax: number; refreshMax: number; windowMs: number };
 }
 
+/**
+ * 默认按 IP 限流：登录每分钟 20 次、刷新每分钟 60 次（正常使用远低于此；5~30 人同一出口 IP 也够用）。
+ * 在反向代理后面必须开启 FM_TRUST_PROXY，否则所有请求的 IP 都是代理的 IP，会互相连坐限流。
+ */
+export const DEFAULT_AUTH_RATE_LIMIT = { loginMax: 20, refreshMax: 60, windowMs: 60_000 };
+
 export function registerAuthRoutes(app: FastifyInstance, auth: AuthService, opts: AuthRouteOptions): void {
+  const limits = opts.rateLimit ?? DEFAULT_AUTH_RATE_LIMIT;
+  const loginLimiter = new RateLimiter({ max: limits.loginMax, windowMs: limits.windowMs });
+  const refreshLimiter = new RateLimiter({ max: limits.refreshMax, windowMs: limits.windowMs });
+  /** 超限返回 429 + Retry-After；限流发生在任何数据库 / scrypt 计算之前，攻击流量不会消耗 CPU */
+  const throttle = (limiter: RateLimiter, req: FastifyRequest, reply: FastifyReply) => {
+    const r = limiter.hit(req.ip);
+    if (r.allowed) return;
+    reply.header('Retry-After', Math.max(1, Math.ceil(r.retryAfterMs / 1000)));
+    throw new AppError('请求过于频繁，请稍后再试', 429, 'RATE_LIMITED');
+  };
+
   const setRefreshCookie = (reply: FastifyReply, token: string) =>
     reply.setCookie(REFRESH_COOKIE, token, {
       httpOnly: true,
@@ -80,6 +100,7 @@ export function registerAuthRoutes(app: FastifyInstance, auth: AuthService, opts
   const clientOf = (req: FastifyRequest) => ({ userAgent: String(req.headers['user-agent'] ?? '') });
 
   app.post('/api/auth/login', { config: access('public') }, async (req, reply) => {
+    throttle(loginLimiter, req, reply);
     const body = loginSchema.parse(req.body);
     const tokens = await auth.login(body.username, body.password, clientOf(req));
     return respond(reply, tokens, body.returnRefreshToken);
@@ -87,6 +108,7 @@ export function registerAuthRoutes(app: FastifyInstance, auth: AuthService, opts
 
   // refresh token 优先取请求体（桌面端），否则取 Cookie（Web）
   app.post('/api/auth/refresh', { config: access('public') }, async (req, reply) => {
+    throttle(refreshLimiter, req, reply);
     const body = refreshSchema.parse(req.body ?? {});
     const token = body.refreshToken ?? req.cookies[REFRESH_COOKIE];
     if (!token) throw new AppError('登录已失效，请重新登录', 401, 'INVALID_REFRESH');
@@ -133,4 +155,9 @@ export function registerAuthRoutes(app: FastifyInstance, auth: AuthService, opts
     await auth.resetPassword(actorOf(req), (req.params as { id: string }).id, body.newPassword, body.version);
     return { ok: true };
   });
+
+  // 手动解锁：被连续输错密码锁住的账号，管理员可立即解锁（不改密码、不踢会话）
+  app.post('/api/users/:id/unlock', { config: access('user:manage') }, async (req) =>
+    auth.unlockUser(actorOf(req), (req.params as { id: string }).id)
+  );
 }

@@ -10,6 +10,7 @@ import type { Actor } from './actor';
 import type { Db, Queryable } from '../db/database';
 import { isUniqueViolation } from '../db/database';
 import { writeAudit } from '../services/audit';
+import { RateLimiter } from './rateLimiter';
 import { AppError, assertUpdated, assertVersion, newId, nowIso } from '../utils';
 import { dummyHash, hashPassword, verifyPassword } from './password';
 import {
@@ -48,6 +49,8 @@ const toCurrent = (r: UserRow): CurrentUser => ({
 });
 
 const BAD_LOGIN = () => new AppError('用户名或密码错误', 401, 'INVALID_CREDENTIALS');
+/** 锁定提示：真实用户与不存在的用户名共用同一个文案与状态码，攻击者无法借此判断用户名是否存在 */
+const LOCKED = () => new AppError(`连续输错密码次数过多，账号已被临时锁定，请 ${LOCK_MINUTES} 分钟后再试`, 429, 'ACCOUNT_LOCKED');
 const BAD_REFRESH = () => new AppError('登录已失效，请重新登录', 401, 'INVALID_REFRESH');
 
 /** 登录请求带来的环境信息（只用于会话记录，不参与校验） */
@@ -70,6 +73,13 @@ export interface Tokens {
  * - 同一账号最多 MAX_SESSIONS_PER_USER 个在线会话，超出时最早的被挤下线。
  */
 export class AuthService {
+  /**
+   * 「不存在的用户名」的失败计数（内存，按小写用户名）：与真实用户用同一阈值与锁定时长，
+   * 这样连错 5 次后无论用户名是否存在都得到同样的 429，攻击者无法靠「是否被锁」枚举用户名。
+   * 键数有上限，进程重启即清空（只影响对不存在用户名的防枚举，不影响真实账号的数据库锁定）。
+   */
+  private readonly ghostFailures = new RateLimiter({ max: MAX_FAILED_ATTEMPTS, windowMs: LOCK_MINUTES * 60_000 });
+
   constructor(
     private readonly db: Db,
     private readonly secret: Uint8Array
@@ -82,12 +92,15 @@ export class AuthService {
     const row = await this.db.get<UserRow>('SELECT * FROM app_user WHERE lower(username) = lower(?)', name);
 
     if (!row) {
+      const ghostKey = name.toLowerCase();
+      // 已被「锁定」的幽灵用户名：与真实用户同样返回 429，同样不再校验密码
+      if (this.ghostFailures.peek(ghostKey)) throw LOCKED();
       await verifyPassword(password, await dummyHash()); // 不存在也耗时一致，防止探测用户名
+      // 与真实用户一致：前 MAX_FAILED_ATTEMPTS 次失败都是 401（第 N 次触发锁定），之后才是 429
+      this.ghostFailures.hit(ghostKey);
       throw BAD_LOGIN();
     }
-    if (row.locked_until && row.locked_until > nowIso()) {
-      throw new AppError(`连续输错密码次数过多，账号已被临时锁定，请 ${LOCK_MINUTES} 分钟后再试`, 429, 'ACCOUNT_LOCKED');
-    }
+    if (row.locked_until && row.locked_until > nowIso()) throw LOCKED();
     const ok = await verifyPassword(password, row.password_hash);
     if (!ok) {
       await this.recordFailure(row);
@@ -251,6 +264,7 @@ export class AuthService {
       ...toCurrent(r),
       active: r.active === 1,
       sessionCount: r.session_count,
+      locked: !!r.locked_until && r.locked_until > nowIso(),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
       version: r.version
@@ -354,6 +368,20 @@ export class AuthService {
       await tx.run('UPDATE auth_session SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL', nowIso(), id);
       await writeAudit(tx, actor, 'user', id, 'reset_password', {});
     });
+  }
+
+  /**
+   * 管理员手动解锁：清零失败计数与锁定时间（被恶意输错锁住的账号不必干等 15 分钟）。
+   * 不改密码、不踢会话；写审计。账号没被锁定时也允许调用（幂等）。
+   */
+  async unlockUser(actor: Actor, id: string): Promise<UserAccount> {
+    await this.db.transaction(async (tx) => {
+      const cur = await tx.get<UserRow>('SELECT * FROM app_user WHERE id = ? FOR UPDATE', id);
+      if (!cur) throw new AppError('用户不存在', 404, 'NOT_FOUND');
+      await tx.run('UPDATE app_user SET failed_attempts = 0, locked_until = NULL, updated_at = ?, version = version + 1 WHERE id = ?', nowIso(), id);
+      await writeAudit(tx, actor, 'user', id, 'unlock', { wasLocked: !!cur.locked_until && cur.locked_until > nowIso() });
+    });
+    return this.getUser(id);
   }
 
   // ---------- 启动引导 ----------

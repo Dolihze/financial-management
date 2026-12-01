@@ -257,7 +257,9 @@ export const api = {
     update: (id: string, body: { version: number; displayName?: string; role?: UserRole; active?: boolean }) =>
       patch<UserAccount>(`/api/users/${id}`, body),
     resetPassword: (id: string, version: number, newPassword: string) =>
-      post<{ ok: boolean }>(`/api/users/${id}/reset-password`, { version, newPassword })
+      post<{ ok: boolean }>(`/api/users/${id}/reset-password`, { version, newPassword }),
+    /** 手动解锁被连续输错密码锁住的账号 */
+    unlock: (id: string) => post<UserAccount>(`/api/users/${id}/unlock`)
   },
 
   /** 审计日志（仅管理员，只读） */

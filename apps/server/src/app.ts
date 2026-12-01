@@ -122,7 +122,7 @@ export async function buildApp(
 
   app.get('/api/health', { config: { access: 'public' } }, async () => ({ ok: true, time: new Date().toISOString() }));
 
-  registerAuthRoutes(app, services.auth, { secureCookie: config.secureCookie });
+  registerAuthRoutes(app, services.auth, { secureCookie: config.secureCookie, ...(config.authRateLimit ? { rateLimit: config.authRateLimit } : {}) });
   registerAuditRoutes(app, db);
   registerAccountRoutes(app, services);
   registerBatchRoutes(app, services);

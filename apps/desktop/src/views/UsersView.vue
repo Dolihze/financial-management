@@ -104,6 +104,17 @@ async function toggleActive(u: UserAccount) {
   }
 }
 
+/** 手动解锁被连续输错密码锁住的账号（不改密码、不影响其他登录） */
+async function unlock(u: UserAccount) {
+  try {
+    await api.users.unlock(u.id);
+    ElMessage.success(`已解锁「${u.username}」`);
+    await load();
+  } catch (e) {
+    ElMessage.error(errorMessage(e));
+  }
+}
+
 // ---------- 重置密码 ----------
 const pw = reactive({ visible: false, saving: false, target: null as UserAccount | null, password: '' });
 const pwProblem = computed(() => (pw.password ? (passwordProblem(pw.password) ?? '') : ''));
@@ -141,17 +152,19 @@ async function resetPassword() {
       </el-table-column>
       <el-table-column label="状态" width="90">
         <template #default="{ row }">
-          <el-tag :type="row.active ? 'success' : 'info'">{{ row.active ? '正常' : '已停用' }}</el-tag>
+          <el-tag v-if="row.locked" type="warning">已锁定</el-tag>
+          <el-tag v-else :type="row.active ? 'success' : 'info'">{{ row.active ? '正常' : '已停用' }}</el-tag>
         </template>
       </el-table-column>
       <el-table-column label="在线设备数" prop="sessionCount" width="110" />
       <el-table-column label="创建时间" width="170">
         <template #default="{ row }">{{ row.createdAt.slice(0, 16).replace('T', ' ') }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="260">
+      <el-table-column label="操作" width="320">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button link type="primary" @click="openReset(row)">重置密码</el-button>
+          <el-button v-if="row.locked" link type="warning" @click="unlock(row)">解锁</el-button>
           <el-button link :type="row.active ? 'danger' : 'success'" :disabled="row.id === auth.user?.id && row.active" @click="toggleActive(row)">
             {{ row.active ? '停用' : '启用' }}
           </el-button>

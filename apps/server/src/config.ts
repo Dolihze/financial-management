@@ -31,6 +31,8 @@ export interface AppConfig {
    * Web 与 API 同域时本身不需要 CORS，所以这里可以为空数组；绝不再反射任意来源（见 cors.ts）。
    */
   corsOrigins: string[];
+  /** 登录 / 刷新接口的按 IP 限流；缺省用 DEFAULT_AUTH_RATE_LIMIT（routes/auth.ts）。测试可注入更小的值 */
+  authRateLimit?: { loginMax: number; refreshMax: number; windowMs: number };
   /**
    * 附件文件的存储实现（本地目录或 OSS 等对象存储）。显式传入时优先（测试注入用）；
    * 否则由 buildApp 按 attachmentsDir / defaultAttachmentsDir() 创建本地目录存储。

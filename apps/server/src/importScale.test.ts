@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { SYSTEM_ACTOR } from './auth/actor';
 import type { Db, Queryable } from './db/database';
 import { ProjectService } from './services/projectService';
 import { createTestDb, type TestDb } from './testing/pg';
@@ -57,9 +58,9 @@ const validationQueries = (sqls: string[]) =>
 describe('项目导入：锁内校验的查库条数与行数无关', () => {
   it('导入 5 行与 300 行，锁内校验阶段的 SELECT 条数一样（固定个位数），而不是随行数增长', async () => {
     const small = countInTransaction(t.db);
-    await new ProjectService(small.db, 'test').commit(await xlsx(5, 'S'), 's.xlsx');
+    await new ProjectService(small.db).commit(SYSTEM_ACTOR, await xlsx(5, 'S'), 's.xlsx');
     const big = countInTransaction(t.db);
-    await new ProjectService(big.db, 'test').commit(await xlsx(300, 'B'), 'b.xlsx');
+    await new ProjectService(big.db).commit(SYSTEM_ACTOR, await xlsx(300, 'B'), 'b.xlsx');
 
     const smallQ = validationQueries(small.counter.sqls);
     const bigQ = validationQueries(big.counter.sqls);
@@ -75,7 +76,7 @@ describe('项目导入：锁内校验的查库条数与行数无关', () => {
   }, 60_000);
 
   it('批量校验后的结果与逐行校验一致：重复项目名、区域冲突、存档批次、没合同却已收款，都仍按行报错', async () => {
-    const svc = new ProjectService(t.db, 'test');
+    const svc = new ProjectService(t.db);
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('s');
     ws.addRow(['合同编号', '批次', '地市', '项目名称', '合同价', '企信收到钱', '区域']);

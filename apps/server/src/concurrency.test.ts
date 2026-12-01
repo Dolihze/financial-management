@@ -146,7 +146,11 @@ describe('并发：存档与修改交错', () => {
       ...Array.from({ length: 5 }, (_, i) => patch(`/api/projects/${pid}`, { ...p, note: `并发备注${i}` }))
     ]);
     expect(sealRes.statusCode).toBe(200);
-    expect(edits.every((r) => r.statusCode === 200 || (r.statusCode === 409 && r.json().code === 'BATCH_SEALED'))).toBe(true);
+    // 受控结果：200 成功 / 409 BATCH_SEALED（存档后被拒）/ 409 VERSION_CONFLICT（五个编辑带同一个 version，先提交的那个让其余的版本过期）。
+    // 绝不能是 500，也不能有写入落进存档批次（下面「存档后再改」与备注断言守着这一点）
+    const controlled = (r: { statusCode: number; json: () => { code?: string } }) =>
+      r.statusCode === 200 || (r.statusCode === 409 && ['BATCH_SEALED', 'VERSION_CONFLICT'].includes(r.json().code ?? ''));
+    expect(edits.every(controlled), `非受控结果：${edits.map((r) => `${r.statusCode}/${r.json().code ?? ''}`)}`).toBe(true);
     // 存档之后再改一次：必定被拒
     expect((await patch(`/api/projects/${pid}`, { ...p, note: '存档后' })).json()).toMatchObject({ code: 'BATCH_SEALED' });
     const note = ((await get(`/api/projects/${pid}`)) as { note: string }).note;
@@ -213,16 +217,18 @@ describe('并发：重复导入与撤销', () => {
   });
 
   it('两份不同的文件同时导入、都含同一个「新」往来单位：都成功，只创建一个往来单位（唯一冲突后复用，不是 500）', async () => {
-    const mk = async (note: string) => {
+    const mk = async (note: string, amount: number) => {
       const wb = new ExcelJS.Workbook();
       const ws = wb.addWorksheet('s');
       ws.addRow(['日期', '类型', '金额', '账户', '分类', '往来单位', '备注']);
-      ws.addRow(['2026-03-01', '收入', 100, '入账户', '', '共用新公司', note]);
+      ws.addRow(['2026-03-01', '收入', amount, '入账户', '', '共用新公司', note]);
       return Buffer.from(await wb.xlsx.writeBuffer());
     };
-    const files = await Promise.all(['文件甲', '文件乙', '文件丙', '文件丁'].map(mk)); // 内容不同 -> 文件哈希不同 -> 不会被文件级咨询锁串行化
+    // 金额各不相同 -> 去重指纹（日期+类型+金额+往来单位+账户，不含备注）各不相同；内容不同 -> 文件哈希不同 -> 不会被文件级咨询锁串行化。
+    // 这样四个导入只会在「同时创建同名新往来单位」这一点上竞争（之前只有备注不同，指纹相同，偶尔被去重拦成 409，与本用例要测的无关）
+    const files = await Promise.all(['文件甲', '文件乙', '文件丙', '文件丁'].map((n, i) => mk(n, 100 + i)));
     const rs = await Promise.all(files.map((f, i) => ctx.app.inject({ method: 'POST', url: '/api/imports/commit', ...multipart(f, `f${i}.xlsx`) })));
-    expect(statuses(rs)).toEqual([201, 201, 201, 201]);
+    expect(statuses(rs), JSON.stringify(rs.filter((r) => r.statusCode !== 201).map((r) => r.json()))).toEqual([201, 201, 201, 201]);
     expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM counterparty WHERE name = '共用新公司'").get()).toEqual({ n: 1 });
     expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 4 });
     // 四笔流水都关联到了同一个往来单位
@@ -262,17 +268,29 @@ describe('并发：账户与流水', () => {
     expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 20 });
   });
 
-  it('同时编辑和删除同一笔流水：互不破坏——要么编辑成功后被删，要么删后编辑得到 404；不留下孤儿分录', async () => {
+  it('同时编辑和删除同一笔流水：互不破坏——结果受控（200 / 404 / 409 VERSION_CONFLICT），不留孤儿分录，余额与剩余流水一致', async () => {
     const tx = (await post('/api/transactions', { occurredOn: '2026-03-01', type: 'income', amount: 500, accountId })).json() as { id: string };
     const rs = await Promise.all([
       ...Array.from({ length: 4 }, (_, i) => patch(`/api/transactions/${tx.id}`, { occurredOn: '2026-03-02', type: 'income', amount: 600 + i, accountId })),
       ctx.app.inject({ method: 'DELETE', url: `/api/transactions/${tx.id}` })
     ]);
-    // 并发冲突必须得到受控的结果（200 成功 / 404 已不存在），绝不能是 500：没有行锁时，编辑会在被删掉的流水上崩溃成 500
-    expect(rs.map((r) => r.statusCode).filter((c) => ![200, 404].includes(c)), `出现了非受控状态码：${rs.map((r) => r.statusCode)}`).toEqual([]);
-    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 });
-    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx_line').get()).toEqual({ n: 0 }); // 没有孤儿分录
-    expect((await get(`/api/accounts/${accountId}`)).balance).toBe(0);
+    // 并发冲突必须得到受控的结果，绝不能是 500：没有行锁时，编辑会在被删掉的流水上崩溃成 500。
+    // 受控结果：200 成功 / 404 已不存在 / 409 VERSION_CONFLICT（别人先改了，version 已变，乐观锁拒绝）
+    expect(rs.map((r) => r.statusCode).filter((c) => ![200, 404, 409].includes(c)), `出现了非受控状态码：${rs.map((r) => r.statusCode)}`).toEqual([]);
+    expect(rs.filter((r) => r.statusCode === 409).every((r) => r.json().code === 'VERSION_CONFLICT')).toBe(true);
+
+    // 乐观锁下「删除」不一定赢：若某次编辑先提交，删除带着旧 version 被拒（409），流水留下——这正是乐观锁要的（不删用户没看过的新内容）。
+    // 不变量：流水要么被删光（0 笔 0 分录 余额 0），要么恰好剩 1 笔且恰好 1 条分录、余额 = 该笔金额；绝不出现孤儿分录。
+    const txCount = (await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get() as { n: number }).n;
+    const lineCount = (await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx_line').get() as { n: number }).n;
+    expect(lineCount).toBe(txCount);
+    expect(txCount === 0 || txCount === 1).toBe(true);
+    const balance = (await get(`/api/accounts/${accountId}`)).balance;
+    if (txCount === 0) expect(balance).toBe(0);
+    else {
+      const left = (await sql(ctx.db, 'SELECT SUM(amount) AS s FROM tx_line').get() as { s: number }).s;
+      expect(balance).toBe(left);
+    }
   });
 
   it('记账的同时归档该账户（错开启动时刻，多轮）：永远不会出现「已归档、却有余额」的账户', async () => {

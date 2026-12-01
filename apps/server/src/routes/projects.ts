@@ -2,6 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PROJECT_AREAS } from '@fm/shared';
 import type { Services } from '../app';
+import { access, actorOf } from '../auth/plugin';
+import { versionOnly } from './versioned';
 import { AppError } from '../utils';
 
 /** 金额一律整数分（前端用 toCents 转换后再提交） */
@@ -27,6 +29,8 @@ const postingChoice = z.object({
 });
 
 const updateSchema = z.object({
+  /** 乐观锁：打开编辑页时拿到的项目 version，必填 */
+  version: z.number().int(),
   // 批次号随所属合同派生，不能通过项目接口修改：即使请求里带了 batchNo 也会被忽略（zod 默认剔除未声明字段）
   /** 改归属合同：省略保持不变；批次号随新合同自动同步 */
   contractId: z.string().min(1).optional(),
@@ -81,6 +85,7 @@ const batchRecalcSchema = z.object({
     .array(
       z.object({
         id: z.string().min(1),
+        version: z.number().int(),
         qxReceived: cents,
         qxSubcontractFee: cents,
         chenPei: cents,
@@ -97,7 +102,7 @@ export function registerProjectRoutes(app: FastifyInstance, { projects }: Servic
    * ?settled=true 只返回已归入合同的项目（已结算项目表），?settled=false 只返回未归入合同的项目（未结算项目表）；
    * ?area=甘肃电信|安徽铁通 只返回该区域的项目。
    */
-  app.get('/api/projects', async (req) => {
+  app.get('/api/projects', { config: access('data:read') }, async (req) => {
     const { contractId, settled, area: areaQ } = z
       .object({ contractId: z.string().min(1).optional(), settled: z.enum(['true', 'false']).optional(), area: area.optional() })
       .parse(req.query);
@@ -105,16 +110,20 @@ export function registerProjectRoutes(app: FastifyInstance, { projects }: Servic
   });
 
   /** 新建项目（未结算项目表的「新建项目」） */
-  app.post('/api/projects', async (req, reply) => reply.status(201).send(await projects.create(createSchema.parse(req.body))));
+  app.post('/api/projects', { config: access('data:write') }, async (req, reply) =>
+    reply.status(201).send(await projects.create(actorOf(req), createSchema.parse(req.body)))
+  );
 
   // 注意：固定路径必须先于 /api/projects/:id 注册
   /** 已有的地市列表（去重），供地市下拉选择 */
-  app.get('/api/projects/regions', async () => projects.regions());
+  app.get('/api/projects/regions', { config: access('data:read') }, async () => projects.regions());
 
   /** 批量重算金额：已入账字段会同步调整对应流水金额并在流水备注留下记录；整批同一事务 */
-  app.post('/api/projects/batch-recalc', async (req) => projects.batchRecalc(batchRecalcSchema.parse(req.body).items));
+  app.post('/api/projects/batch-recalc', { config: access('data:write') }, async (req) =>
+    projects.batchRecalc(actorOf(req), batchRecalcSchema.parse(req.body).items)
+  );
 
-  app.get('/api/projects/import/template', async (_req, reply) => {
+  app.get('/api/projects/import/template', { config: access('data:read') }, async (_req, reply) => {
     const buf = await projects.buildTemplate();
     return reply
       .header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
@@ -123,27 +132,29 @@ export function registerProjectRoutes(app: FastifyInstance, { projects }: Servic
   });
 
   /** 预览：multipart 上传 file，不写库 */
-  app.post('/api/projects/import/preview', async (req) => {
+  app.post('/api/projects/import/preview', { config: access('data:write') }, async (req) => {
     const file = await req.file();
     if (!file) throw new AppError('请上传 Excel 文件');
     return projects.preview(await file.toBuffer());
   });
 
   /** 确认导入：合同编号已存在则更新，否则新增 */
-  app.post('/api/projects/import/commit', async (req, reply) => {
+  app.post('/api/projects/import/commit', { config: access('data:write') }, async (req, reply) => {
     const file = await req.file();
     if (!file) throw new AppError('请上传 Excel 文件');
-    const result = await projects.commit(await file.toBuffer(), file.filename);
+    const result = await projects.commit(actorOf(req), await file.toBuffer(), file.filename);
     return reply.status(201).send(result);
   });
 
-  app.get('/api/projects/:id', async (req) => projects.get((req.params as { id: string }).id));
+  app.get('/api/projects/:id', { config: access('data:read') }, async (req) => projects.get((req.params as { id: string }).id));
 
   /** 修改项目（整体保存）。手工修改会在下次导入同名项目时被 Excel 覆盖 */
-  app.patch('/api/projects/:id', async (req) =>
-    projects.update((req.params as { id: string }).id, updateSchema.parse(req.body))
+  app.patch('/api/projects/:id', { config: access('data:write') }, async (req) =>
+    projects.update(actorOf(req), (req.params as { id: string }).id, updateSchema.parse(req.body))
   );
 
   /** 「删除」项目：不物理删除，仅归档 */
-  app.post('/api/projects/:id/archive', async (req) => projects.archive((req.params as { id: string }).id));
+  app.post('/api/projects/:id/archive', { config: access('data:write') }, async (req) =>
+    projects.archive(actorOf(req), (req.params as { id: string }).id, versionOnly(req.body))
+  );
 }

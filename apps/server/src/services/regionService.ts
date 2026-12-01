@@ -1,4 +1,5 @@
 import { PROJECT_AREAS, type ProjectArea, type Region } from '@fm/shared';
+import type { Actor } from '../auth/actor';
 import type { Db } from '../db/database';
 import { AppError, newId, nowIso } from '../utils';
 import { writeAudit } from './audit';
@@ -25,10 +26,7 @@ const toRegion = (r: Row): Region => ({
  * - 新增时若同区域已有同名但被归档的地市，直接恢复它。
  */
 export class RegionService {
-  constructor(
-    private readonly db: Db,
-    private readonly deviceId = 'local'
-  ) {}
+  constructor(private readonly db: Db) {}
 
   async list(area?: ProjectArea): Promise<Region[]> {
     const rows = await this.db.all<Row>(
@@ -48,7 +46,7 @@ export class RegionService {
     return toRegion(row);
   }
 
-  async create(input: { area: ProjectArea; name: string }): Promise<Region> {
+  async create(actor: Actor, input: { area: ProjectArea; name: string }): Promise<Region> {
     const name = input.name.trim();
     if (!name) throw new AppError('地市名称不能为空', 400, 'VALIDATION');
     const dup = await this.db.get<{ id: string; archived: number }>('SELECT id, archived FROM region WHERE area = ? AND name = ?', input.area, name);
@@ -57,17 +55,17 @@ export class RegionService {
     await this.db.transaction(async (tx) => {
       if (dup) {
         await tx.run('UPDATE region SET archived = 0 WHERE id = ?', id);
-        await writeAudit(tx, this.deviceId, 'region', id, 'restore', { area: input.area, name });
+        await writeAudit(tx, actor, 'region', id, 'restore', { area: input.area, name });
       } else {
         await tx.run('INSERT INTO region (id,area,name,archived,created_at) VALUES (?,?,?,0,?)', id, input.area, name, nowIso());
-        await writeAudit(tx, this.deviceId, 'region', id, 'create', { area: input.area, name });
+        await writeAudit(tx, actor, 'region', id, 'create', { area: input.area, name });
       }
     });
     return this.get(id);
   }
 
   /** 重命名；同步更新同区域下使用旧名称的项目（含已归档项目，保持历史数据一致） */
-  async update(id: string, input: { name: string }): Promise<Region & { updatedProjects: number }> {
+  async update(actor: Actor, id: string, input: { name: string }): Promise<Region & { updatedProjects: number }> {
     const cur = await this.get(id);
     const name = input.name.trim();
     if (!name) throw new AppError('地市名称不能为空', 400, 'VALIDATION');
@@ -83,8 +81,8 @@ export class RegionService {
       }
       updatedProjects = await this.db.transaction(async (tx) => {
         await tx.run('UPDATE region SET name = ? WHERE id = ?', name, id);
-        const { changes } = await tx.run('UPDATE project SET region = ?, updated_at = ? WHERE area = ? AND region = ?', name, nowIso(), cur.area, cur.name);
-        await writeAudit(tx, this.deviceId, 'region', id, 'update', { area: cur.area, from: cur.name, to: name, updatedProjects: changes });
+        const { changes } = await tx.run('UPDATE project SET region = ?, updated_at = ?, version = version + 1, device_id = ? WHERE area = ? AND region = ?', name, nowIso(), actor.id, cur.area, cur.name);
+        await writeAudit(tx, actor, 'region', id, 'update', { area: cur.area, from: cur.name, to: name, updatedProjects: changes });
         return changes;
       });
     }
@@ -92,12 +90,12 @@ export class RegionService {
   }
 
   /** 归档式删除：项目上已有的地市文本不变 */
-  async remove(id: string): Promise<{ usedByProjects: number }> {
+  async remove(actor: Actor, id: string): Promise<{ usedByProjects: number }> {
     const cur = await this.get(id);
     const used = (await this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM project WHERE archived = 0 AND area = ? AND region = ?', cur.area, cur.name))!.n;
     await this.db.transaction(async (tx) => {
       await tx.run('UPDATE region SET archived = 1 WHERE id = ?', id);
-      await writeAudit(tx, this.deviceId, 'region', id, 'delete', { area: cur.area, name: cur.name, usedByProjects: used });
+      await writeAudit(tx, actor, 'region', id, 'delete', { area: cur.area, name: cur.name, usedByProjects: used });
     });
     return { usedByProjects: used };
   }

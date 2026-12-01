@@ -8,9 +8,10 @@ import {
   type BatchInput,
   type ProjectArea
 } from '@fm/shared';
+import type { Actor } from '../auth/actor';
 import { isUniqueViolation, type Db, type Queryable } from '../db/database';
 import { raceWindow } from '../testing/hooks';
-import { AppError, newId, nowIso } from '../utils';
+import { AppError, assertUpdated, assertVersion, newId, nowIso } from '../utils';
 import { toBatchAttachment } from './attachmentService';
 import { writeAudit } from './audit';
 import { assertBatchWritable } from './sealGuard';
@@ -23,6 +24,7 @@ interface BatchRow {
   sealed_at: string | null;
   created_at: string;
   updated_at: string;
+  version: number;
   contract_count: number;
   project_count: number;
   total_price: number;
@@ -48,12 +50,13 @@ const toBatch = (r: BatchRow, attachments: BatchAttachment[] = []): Batch => ({
   qxReceived: r.qx_received,
   qxProfit: r.qx_profit,
   createdAt: r.created_at,
-  updatedAt: r.updated_at
+  updatedAt: r.updated_at,
+  version: r.version
 });
 
 /** 批次汇总用的 SELECT：金额都是整数分之和，不做浮点运算。批次归属单一区域，其下项目也都是同一区域（见 contractService 的校验） */
 const SELECT_BATCH = `
-  SELECT b.id, b.area, b.batch_no, b.note, b.sealed_at, b.created_at, b.updated_at,
+  SELECT b.id, b.area, b.batch_no, b.note, b.sealed_at, b.created_at, b.updated_at, b.version,
          (SELECT COUNT(*) FROM contract c WHERE c.batch_id = b.id AND c.archived = 0) AS contract_count,
          (SELECT COUNT(*) FROM project p JOIN contract c ON c.id = p.contract_id
             WHERE c.batch_id = b.id AND c.archived = 0 AND p.archived = 0) AS project_count,
@@ -86,10 +89,7 @@ const MAX_LISTED = 5;
  *   都不能再改，见 sealGuard.ts），要改必须先取消存档。空批次（没有项目）可以存档。
  */
 export class BatchService {
-  constructor(
-    private readonly db: Db,
-    private readonly deviceId: string
-  ) {}
+  constructor(private readonly db: Db) {}
 
   /** 一次性取多个批次的附件（按上传时间先后），避免 N+1 查询 */
   private async attachmentsOf(ids: string[]): Promise<Map<string, BatchAttachment[]>> {
@@ -153,7 +153,7 @@ export class BatchService {
     if (clash) throw new AppError(`${area}的${label}「${batchNo}」已存在`, 409, 'DUPLICATE_BATCH_NO');
   }
 
-  async create(input: BatchInput): Promise<Batch> {
+  async create(actor: Actor, input: BatchInput): Promise<Batch> {
     const area = input.area ?? DEFAULT_PROJECT_AREA;
     await this.assertBatchNo(area, input.batchNo);
     const note = (input.note ?? '').trim();
@@ -165,7 +165,7 @@ export class BatchService {
         await tx.transaction((sp) =>
           sp.run(
             'INSERT INTO batch (id, area, batch_no, note, archived, created_at, updated_at, device_id) VALUES (?,?,?,?,0,?,?,?)',
-            id, area, input.batchNo, note, now, now, this.deviceId
+            id, area, input.batchNo, note, now, now, actor.id
           )
         );
       } catch (e) {
@@ -175,15 +175,17 @@ export class BatchService {
         }
         throw e;
       }
-      await writeAudit(tx, this.deviceId, 'batch', id, 'create', { area, batchNo: input.batchNo, note });
+      await writeAudit(tx, actor, 'batch', id, 'create', { area, batchNo: input.batchNo, note });
     });
     return this.get(id);
   }
 
   /** 修改批次号（安徽铁通为年份）/备注，区域不能改。批次号变化会同步到其下项目的冗余批次号 */
-  async update(id: string, input: BatchInput): Promise<Batch> {
+  async update(actor: Actor, id: string, input: BatchInput, expectedVersion: number): Promise<Batch> {
     const cur = await this.get(id);
+    // 先查存档只读、再比对 version：存档批次一律先答 BATCH_SEALED
     await assertBatchWritable(this.db, id);
+    assertVersion(cur.version, expectedVersion, '批次');
     if (input.area !== undefined && input.area !== cur.area) {
       throw new AppError('批次的区域不能修改', 400, 'VALIDATION');
     }
@@ -196,15 +198,19 @@ export class BatchService {
     }
     const now = nowIso();
     await this.db.transaction(async (tx) => {
-      await tx.run('UPDATE batch SET batch_no = ?, note = ?, updated_at = ? WHERE id = ?', input.batchNo, note, now, id);
+      const { changes } = await tx.run(
+        'UPDATE batch SET batch_no = ?, note = ?, updated_at = ?, version = version + 1, device_id = ? WHERE id = ? AND version = ?',
+        input.batchNo, note, now, actor.id, id, expectedVersion
+      );
+      assertUpdated(changes, '批次');
       if (renumber) {
         await tx.run(
-          `UPDATE project SET batch_no = ?, updated_at = ?
+          `UPDATE project SET batch_no = ?, updated_at = ?, version = version + 1
            WHERE archived = 0 AND contract_id IN (SELECT id FROM contract WHERE batch_id = ? AND archived = 0)`,
           input.batchNo, now, id
         );
       }
-      await writeAudit(tx, this.deviceId, 'batch', id, 'update', {
+      await writeAudit(tx, actor, 'batch', id, 'update', {
         area: cur.area,
         before: { batchNo: cur.batchNo, note: cur.note },
         after: { batchNo: input.batchNo, note }
@@ -214,16 +220,21 @@ export class BatchService {
   }
 
   /** 「删除」批次 = 归档；批次下还有合同时拒绝（合同必须归属某个批次） */
-  async remove(id: string): Promise<Batch> {
+  async remove(actor: Actor, id: string, expectedVersion: number): Promise<Batch> {
     const cur = await this.get(id);
     await assertBatchWritable(this.db, id);
+    assertVersion(cur.version, expectedVersion, '批次');
     if (cur.batchNo === UNBATCHED_NO && cur.area === DEFAULT_PROJECT_AREA) throw new AppError('「未分批」批次不能删除', 403, 'BUILTIN_BATCH');
     if (cur.contractCount > 0) {
       throw new AppError(`批次下还有 ${cur.contractCount} 个合同，请先把合同移到其他批次或删除后再删除批次`, 409, 'BATCH_HAS_CONTRACTS');
     }
     await this.db.transaction(async (tx) => {
-      await tx.run('UPDATE batch SET archived = 1, updated_at = ? WHERE id = ?', nowIso(), id);
-      await writeAudit(tx, this.deviceId, 'batch', id, 'archive', { batchNo: cur.batchNo, note: cur.note });
+      const { changes } = await tx.run(
+        'UPDATE batch SET archived = 1, updated_at = ?, version = version + 1, device_id = ? WHERE id = ? AND version = ?',
+        nowIso(), actor.id, id, expectedVersion
+      );
+      assertUpdated(changes, '批次');
+      await writeAudit(tx, actor, 'batch', id, 'archive', { batchNo: cur.batchNo, note: cur.note });
     });
     return cur;
   }
@@ -258,7 +269,9 @@ export class BatchService {
    * 存档：手动挑选的若干批次。校验与写库在同一事务里，任一批次不满足（已存档 / 还有未走完流程的项目）整体拒绝，
    * 都不存档。空批次（没有任何项目）允许存档。返回存档后的批次。
    */
-  async seal(batchIds: string[]): Promise<Batch[]> {
+  async seal(actor: Actor, items: Array<{ id: string; version: number }>): Promise<Batch[]> {
+    const batchIds = items.map((i) => i.id);
+    const versionOf = new Map(items.map((i) => [i.id, i.version] as const));
     const ids = [...new Set(batchIds)].sort(); // 固定加锁顺序，避免两个并发存档请求互相死锁
     if (ids.length === 0) throw new AppError('请至少选择一个批次', 400, 'VALIDATION');
     const now = nowIso();
@@ -269,6 +282,7 @@ export class BatchService {
       const targets: Batch[] = [];
       for (const id of ids) {
         const b = await this.get(id, tx); // 不存在 -> 404
+        assertVersion(b.version, versionOf.get(id), '批次');
         const title = batchTitleOf(b.area, b.batchNo);
         if (b.sealedAt) {
           problems.push(`「${title}」已经是存档状态`);
@@ -295,8 +309,12 @@ export class BatchService {
         );
       }
       for (const b of targets) {
-        await tx.run('UPDATE batch SET sealed_at = ?, updated_at = ? WHERE id = ?', now, now, b.id);
-        await writeAudit(tx, this.deviceId, 'batch', b.id, 'seal', { batchNo: b.batchNo, projectCount: b.projectCount });
+        const { changes } = await tx.run(
+          'UPDATE batch SET sealed_at = ?, updated_at = ?, version = version + 1, device_id = ? WHERE id = ? AND version = ?',
+          now, now, actor.id, b.id, b.version
+        );
+        assertUpdated(changes, '批次');
+        await writeAudit(tx, actor, 'batch', b.id, 'seal', { batchNo: b.batchNo, projectCount: b.projectCount });
       }
     });
     // 返回顺序与调用方传入的一致
@@ -304,12 +322,17 @@ export class BatchService {
   }
 
   /** 取消存档：把批次放回「正在结算中」。只对已存档的批次有效 */
-  async unseal(batchId: string): Promise<Batch> {
+  async unseal(actor: Actor, batchId: string, expectedVersion: number): Promise<Batch> {
     const b = await this.get(batchId);
+    assertVersion(b.version, expectedVersion, '批次');
     if (!b.sealedAt) throw new AppError('该批次不是存档状态', 409, 'BATCH_NOT_SEALED');
     await this.db.transaction(async (tx) => {
-      await tx.run('UPDATE batch SET sealed_at = NULL, updated_at = ? WHERE id = ?', nowIso(), batchId);
-      await writeAudit(tx, this.deviceId, 'batch', batchId, 'unseal', { batchNo: b.batchNo });
+      const { changes } = await tx.run(
+        'UPDATE batch SET sealed_at = NULL, updated_at = ?, version = version + 1, device_id = ? WHERE id = ? AND version = ?',
+        nowIso(), actor.id, batchId, expectedVersion
+      );
+      assertUpdated(changes, '批次');
+      await writeAudit(tx, actor, 'batch', batchId, 'unseal', { batchNo: b.batchNo });
     });
     return this.get(batchId);
   }

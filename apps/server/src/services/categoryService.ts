@@ -1,6 +1,7 @@
 import type { Category } from '@fm/shared';
+import type { Actor } from '../auth/actor';
 import type { Db } from '../db/database';
-import { AppError, newId, nowIso } from '../utils';
+import { AppError, assertUpdated, assertVersion, newId, nowIso } from '../utils';
 import { writeAudit } from './audit';
 
 interface CategoryRow {
@@ -9,6 +10,7 @@ interface CategoryRow {
   kind: 'income' | 'expense';
   parent_id: string | null;
   builtin: number;
+  version: number;
   usage?: number;
 }
 
@@ -18,6 +20,7 @@ const toCategory = (r: CategoryRow): Category => ({
   kind: r.kind,
   parentId: r.parent_id,
   builtin: r.builtin === 1,
+  version: r.version,
   ...(r.usage !== undefined ? { usageCount: r.usage } : {})
 });
 
@@ -46,13 +49,10 @@ export const FALLBACK_CATEGORY_NAME: Record<'income' | 'expense', string> = {
   expense: '其他支出'
 };
 
-const COLUMNS = 'id,name,kind,parent_id,builtin';
+const COLUMNS = 'id,name,kind,parent_id,builtin,version';
 
 export class CategoryService {
-  constructor(
-    private readonly db: Db,
-    private readonly deviceId = 'local'
-  ) {}
+  constructor(private readonly db: Db) {}
 
   /** 首次启动时写入默认分类 */
   async seedDefaults(): Promise<void> {
@@ -73,20 +73,20 @@ export class CategoryService {
   /** 列出可选分类（已归档的不返回） */
   async list(): Promise<Category[]> {
     const rows = await this.db.all<CategoryRow>(
-      `SELECT c.id,c.name,c.kind,c.parent_id,c.builtin,
+      `SELECT c.id,c.name,c.kind,c.parent_id,c.builtin,c.version,
               (SELECT COUNT(*) FROM tx t WHERE t.category_id = c.id) AS usage
        FROM category c WHERE c.archived = 0 ORDER BY c.kind, c.builtin DESC, c.sort_order ASC, c.created_at DESC, c.seq DESC`
     );
     return rows.map(toCategory);
   }
 
-  async create(input: { name: string; kind: 'income' | 'expense'; parentId?: string | null }): Promise<Category> {
+  async create(actor: Actor, input: { name: string; kind: 'income' | 'expense'; parentId?: string | null }): Promise<Category> {
     const name = input.name.trim();
     await this.assertNameFree(input.kind, name);
     const id = newId();
     await this.db.transaction(async (tx) => {
       await tx.run('INSERT INTO category (id,name,kind,parent_id,created_at) VALUES (?,?,?,?,?)', id, name, input.kind, input.parentId ?? null, nowIso());
-      await writeAudit(tx, this.deviceId, 'category', id, 'create', { name, kind: input.kind });
+      await writeAudit(tx, actor, 'category', id, 'create', { name, kind: input.kind });
     });
     return this.get(id);
   }
@@ -108,8 +108,9 @@ export class CategoryService {
    * 删除分类（归档式，不物理删除）：已使用该分类的流水改挂到同类型的内置兜底分类（收入=「其他收入」），
    * 然后把分类归档；写审计。返回被改挂的流水数。内置分类不可删除。
    */
-  async remove(id: string): Promise<{ movedTransactions: number }> {
+  async remove(actor: Actor, id: string, expectedVersion: number): Promise<{ movedTransactions: number }> {
     const cur = await this.getEditable(id, '删除');
+    assertVersion(cur.version, expectedVersion, '分类');
     const fallback = await this.db.get<{ id: string }>(
       'SELECT id FROM category WHERE kind = ? AND name = ? AND builtin = 1 AND archived = 0',
       cur.kind, FALLBACK_CATEGORY_NAME[cur.kind]
@@ -120,8 +121,9 @@ export class CategoryService {
       if (used > 0) {
         await tx.run('UPDATE tx SET category_id = ?, updated_at = ?, version = version + 1 WHERE category_id = ?', fallback!.id, nowIso(), id);
       }
-      await tx.run('UPDATE category SET archived = 1 WHERE id = ?', id);
-      await writeAudit(tx, this.deviceId, 'category', id, 'delete', {
+      const { changes } = await tx.run('UPDATE category SET archived = 1, version = version + 1 WHERE id = ? AND version = ?', id, expectedVersion);
+      assertUpdated(changes, '分类');
+      await writeAudit(tx, actor, 'category', id, 'delete', {
         name: cur.name,
         movedTransactions: used,
         movedTo: used > 0 ? fallback!.id : null
@@ -131,13 +133,15 @@ export class CategoryService {
   }
 
   /** 重命名分类；内置分类不可编辑 */
-  async update(id: string, input: { name: string }): Promise<Category> {
+  async update(actor: Actor, id: string, input: { name: string }, expectedVersion: number): Promise<Category> {
     const cur = await this.getEditable(id, '编辑');
+    assertVersion(cur.version, expectedVersion, '分类');
     const name = input.name.trim();
     if (name !== cur.name) await this.assertNameFree(cur.kind, name);
     await this.db.transaction(async (tx) => {
-      await tx.run('UPDATE category SET name = ? WHERE id = ?', name, id);
-      await writeAudit(tx, this.deviceId, 'category', id, 'update', { from: cur.name, to: name });
+      const { changes } = await tx.run('UPDATE category SET name = ?, version = version + 1 WHERE id = ? AND version = ?', name, id, expectedVersion);
+      assertUpdated(changes, '分类');
+      await writeAudit(tx, actor, 'category', id, 'update', { from: cur.name, to: name });
     });
     return this.get(id);
   }

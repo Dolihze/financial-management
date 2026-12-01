@@ -14,9 +14,10 @@ import {
   type TransactionSubType,
   type TransactionType
 } from '@fm/shared';
+import type { Actor } from '../auth/actor';
 import type { Db, Queryable } from '../db/database';
 import { raceWindow } from '../testing/hooks';
-import { AppError, newId, nowIso } from '../utils';
+import { AppError, assertUpdated, assertVersion, newId, nowIso } from '../utils';
 import { toAttachment } from './attachmentService';
 import { writeAudit } from './audit';
 
@@ -34,6 +35,7 @@ interface TxRow {
   import_batch_id: string | null;
   created_at: string;
   updated_at: string;
+  version: number;
 }
 
 interface LineRow {
@@ -118,7 +120,6 @@ export function buildLines(input: CreateTransactionInput): Array<{ accountId: st
 export class TransactionService {
   constructor(
     private readonly db: Db,
-    private readonly deviceId: string,
     /** 附件目录：删除流水时清理磁盘上的附件文件；不传则只删记录（导入/项目等内部使用的实例不需要） */
     private readonly attachmentsDir?: string
   ) {}
@@ -157,6 +158,7 @@ export class TransactionService {
   /** 在已有事务内插入一笔交易（导入、项目入账批量调用复用） */
   async insertWithinTx(
     tx: Queryable,
+    actor: Actor,
     input: CreateTransactionInput,
     extra: { importBatchId?: string; fingerprint?: string } = {}
   ): Promise<string> {
@@ -180,17 +182,17 @@ export class TransactionService {
       extra.fingerprint ?? null,
       now,
       now,
-      this.deviceId
+      actor.id
     );
     for (const l of lines) {
       await tx.run('INSERT INTO tx_line (id,tx_id,account_id,amount) VALUES (?,?,?,?)', newId(), id, l.accountId, l.amount);
     }
-    await writeAudit(tx, this.deviceId, 'tx', id, 'create', input);
+    await writeAudit(tx, actor, 'tx', id, 'create', input);
     return id;
   }
 
-  async create(input: CreateTransactionInput): Promise<Transaction> {
-    const id = await this.db.transaction((tx) => this.insertWithinTx(tx, input));
+  async create(actor: Actor, input: CreateTransactionInput): Promise<Transaction> {
+    const id = await this.db.transaction((tx) => this.insertWithinTx(tx, actor, input));
     return this.get(id);
   }
 
@@ -283,18 +285,19 @@ export class TransactionService {
    * 编辑流水（全部字段）：校验规则与新增一致；分录整体重写（金额/账户/类型可变），余额由流水实时推导。
    * 审计里同时记录修改前后的内容。
    */
-  async update(id: string, input: CreateTransactionInput): Promise<Transaction> {
+  async update(actor: Actor, id: string, input: CreateTransactionInput, expectedVersion: number): Promise<Transaction> {
     await this.db.transaction(async (tx) => {
       // 锁住这笔流水后再读、再检查、再写：同一笔流水的并发编辑/删除按顺序执行，不会互相覆盖
       const locked = await tx.get('SELECT id FROM tx WHERE id = ? FOR UPDATE', id);
       if (!locked) throw new AppError('交易不存在', 404, 'NOT_FOUND');
       const before = await this.get(id, tx);
+      assertVersion(before.version, expectedVersion, '流水');
       await this.assertNotProjectPosting(tx, id);
       const { lines, counterpartyName, subType } = await this.prepare(tx, input);
       await raceWindow(); // 测试用：检查已通过、尚未写入
-      await tx.run(
+      const { changes } = await tx.run(
         `UPDATE tx SET occurred_on = ?, type = ?, sub_type = ?, category_id = ?, counterparty_id = ?, counterparty = ?, note = ?,
-                updated_at = ?, version = version + 1 WHERE id = ?`,
+                updated_at = ?, version = version + 1, device_id = ? WHERE id = ? AND version = ?`,
         input.occurredOn,
         input.type,
         subType,
@@ -303,13 +306,16 @@ export class TransactionService {
         counterpartyName,
         input.note ?? '',
         nowIso(),
-        id
+        actor.id,
+        id,
+        expectedVersion
       );
+      assertUpdated(changes, '流水');
       await tx.run('DELETE FROM tx_line WHERE tx_id = ?', id);
       for (const l of lines) {
         await tx.run('INSERT INTO tx_line (id,tx_id,account_id,amount) VALUES (?,?,?,?)', newId(), id, l.accountId, l.amount);
       }
-      await writeAudit(tx, this.deviceId, 'tx', id, 'update', {
+      await writeAudit(tx, actor, 'tx', id, 'update', {
         before: {
           occurredOn: before.occurredOn,
           type: before.type,
@@ -332,7 +338,7 @@ export class TransactionService {
    * - 写 tx 审计（含修改前后的金额与原因）。
    * 金额没变时什么都不做并返回 false。
    */
-  async adjustAmountWithinTx(tx: Queryable, id: string, newAmount: number, reason: string): Promise<boolean> {
+  async adjustAmountWithinTx(tx: Queryable, actor: Actor, id: string, newAmount: number, reason: string): Promise<boolean> {
     if (!Number.isInteger(newAmount) || newAmount <= 0) throw new AppError('金额必须为大于 0 的整数分');
     await tx.get('SELECT id FROM tx WHERE id = ? FOR UPDATE', id);
     const cur = await this.get(id, tx);
@@ -345,8 +351,8 @@ export class TransactionService {
     const record = `[${stamp.slice(0, 16).replace('T', ' ')}] 金额由 ${centsText(oldAmount)} 调整为 ${centsText(newAmount)}（${reason}）`;
     const note = cur.note ? `${cur.note}\n${record}` : record;
     await tx.run('UPDATE tx_line SET amount = ? WHERE id = ?', signed, line.id);
-    await tx.run('UPDATE tx SET note = ?, updated_at = ?, version = version + 1 WHERE id = ?', note, stamp, id);
-    await writeAudit(tx, this.deviceId, 'tx', id, 'adjust_amount', {
+    await tx.run('UPDATE tx SET note = ?, updated_at = ?, version = version + 1, device_id = ? WHERE id = ?', note, stamp, actor.id, id);
+    await writeAudit(tx, actor, 'tx', id, 'adjust_amount', {
       before: { amount: oldAmount, note: cur.note },
       after: { amount: newAmount, note },
       reason
@@ -358,7 +364,7 @@ export class TransactionService {
    * 在调用方的事务内物理删除一笔流水：分录、附件记录、项目入账关联一并删除，写审计（审计保留删除前的内容）。
    * 返回被删除附件在磁盘上的文件名，由调用方在事务提交后清理磁盘文件。
    */
-  async removeWithinTx(tx: Queryable, id: string): Promise<string[]> {
+  async removeWithinTx(tx: Queryable, actor: Actor, id: string): Promise<string[]> {
     await tx.get('SELECT id FROM tx WHERE id = ? FOR UPDATE', id);
     const cur = await this.get(id, tx);
     const files = (await tx.all<{ stored_name: string }>('SELECT stored_name FROM tx_attachment WHERE tx_id = ?', id)).map((r) => r.stored_name);
@@ -366,7 +372,7 @@ export class TransactionService {
     await tx.run('DELETE FROM tx_attachment WHERE tx_id = ?', id);
     await tx.run('DELETE FROM tx_line WHERE tx_id = ?', id);
     await tx.run('DELETE FROM tx WHERE id = ?', id);
-    await writeAudit(tx, this.deviceId, 'tx', id, 'delete', {
+    await writeAudit(tx, actor, 'tx', id, 'delete', {
       occurredOn: cur.occurredOn,
       type: cur.type,
       subType: cur.subType,
@@ -398,13 +404,15 @@ export class TransactionService {
   }
 
   /** 删除流水（物理删除）。磁盘上的附件文件在提交后清理（清理失败不影响删除结果）。 */
-  async remove(id: string): Promise<void> {
+  async remove(actor: Actor, id: string, expectedVersion: number): Promise<void> {
     const files = await this.db.transaction(async (tx) => {
       const locked = await tx.get('SELECT id FROM tx WHERE id = ? FOR UPDATE', id);
       if (!locked) throw new AppError('交易不存在', 404, 'NOT_FOUND');
+      const cur = await tx.get<{ version: number }>('SELECT version FROM tx WHERE id = ?', id);
+      assertVersion(cur!.version, expectedVersion, '流水');
       await this.assertNotProjectPosting(tx, id);
       await raceWindow(); // 测试用：检查已通过、尚未删除
-      return this.removeWithinTx(tx, id);
+      return this.removeWithinTx(tx, actor, id);
     });
     this.deleteFiles(files);
   }
@@ -463,7 +471,8 @@ export class TransactionService {
       lines: byTx.get(r.id) ?? [],
       attachments: attachmentsByTx.get(r.id) ?? [],
       createdAt: r.created_at,
-      updatedAt: r.updated_at
+      updatedAt: r.updated_at,
+      version: r.version
     }));
   }
 }

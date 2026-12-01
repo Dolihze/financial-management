@@ -109,6 +109,8 @@ export interface Account {
   archived: boolean;
   createdAt: string;
   updatedAt: string;
+  /** 乐观锁版本号：每次修改 +1。编辑 / 归档时原样回传，冲突返回 409 VERSION_CONFLICT */
+  version: number;
 }
 
 export interface Category {
@@ -121,6 +123,8 @@ export interface Category {
   builtin: boolean;
   /** 被多少笔流水使用（仅列表接口返回） */
   usageCount?: number;
+  /** 乐观锁版本号 */
+  version: number;
 }
 
 export interface TransactionLine {
@@ -167,6 +171,8 @@ export interface Transaction {
   attachments: TransactionAttachment[];
   createdAt: string;
   updatedAt: string;
+  /** 乐观锁版本号：编辑时原样回传 */
+  version: number;
 }
 
 /** 创建交易的入参：每笔交易只涉及一个账户 */
@@ -195,6 +201,8 @@ export interface Counterparty {
   builtin: boolean;
   /** 被多少笔流水关联（仅列表接口返回） */
   usageCount?: number;
+  /** 乐观锁版本号 */
+  version: number;
 }
 
 /**
@@ -243,6 +251,8 @@ export interface Project {
   postedKinds: ProjectPostingKind[];
   createdAt: string;
   updatedAt: string;
+  /** 乐观锁版本号 */
+  version: number;
 }
 
 /** 项目的「区域」：目前仅支持这两个值，第一个为默认值 */
@@ -272,6 +282,8 @@ export type ProjectPostingKind = (typeof PROJECT_POSTING_KINDS)[number];
  * 批次号不能直接修改：它随所属合同派生，换合同时自动跟着变。
  */
 export interface UpdateProjectInput {
+  /** 乐观锁：打开编辑页时拿到的项目 version，必填；与库里不一致返回 409 VERSION_CONFLICT */
+  version: number;
   /**
    * 改归属合同（必须是已有的未归档合同）：省略保持不变。
    * 项目的合同编号文本、批次号会同步为新合同的值；不支持通过本接口把项目移出合同。
@@ -327,6 +339,8 @@ export interface ProjectPostingChoice {
 /** 批量重算的一项：金额为整数分（由前端按合同价与公式算出）；合同价与是/否标记不变 */
 export interface BatchRecalcItem {
   id: string;
+  /** 乐观锁：该项目当前 version，必填 */
+  version: number;
   qxReceived: number;
   qxSubcontractFee: number;
   chenPei: number;
@@ -396,6 +410,8 @@ export interface Batch extends BatchTotals {
   sealedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /** 乐观锁版本号 */
+  version: number;
 }
 
 /**
@@ -408,6 +424,8 @@ export interface SealBatchesInput {
 
 /** 新增/修改批次 */
 export interface BatchInput {
+  /** 乐观锁：修改批次时必填（新增时忽略） */
+  version?: number;
   /** 区域；新增时省略 = 甘肃电信；修改时不能改区域（传了不同的值会被拒绝） */
   area?: ProjectArea;
   /** 甘肃电信 = 批次号；安徽铁通 = 年份 */
@@ -460,6 +478,8 @@ export interface Contract {
   note: string;
   createdAt: string;
   updatedAt: string;
+  /** 乐观锁版本号 */
+  version: number;
 }
 
 /** 合同详情：包含其下全部项目（用于合同详情页展示项目名称列表等） */
@@ -495,6 +515,8 @@ export interface CreateContractInput {
  * - 请求里没出现的已有项目保持不变（这里不移除项目）。
  */
 export interface UpdateContractInput {
+  /** 乐观锁：合同 version，必填 */
+  version: number;
   batchId?: string;
   contractNo: string;
   note?: string;

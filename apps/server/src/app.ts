@@ -1,11 +1,17 @@
+import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
 import { defaultAttachmentsDir, type AppConfig } from './config';
+import { AuthService } from './auth/authService';
+import { installAuth } from './auth/plugin';
+import { parseJwtSecret } from './auth/tokens';
 import { openDatabase, type Db } from './db/database';
 import { registerAccountRoutes } from './routes/accounts';
 import { registerAttachmentRoutes } from './routes/attachments';
+import { registerAuditRoutes } from './routes/audit';
+import { registerAuthRoutes } from './routes/auth';
 import { registerBatchRoutes } from './routes/batches';
 import { registerCategoryRoutes } from './routes/categories';
 import { registerContractRoutes } from './routes/contracts';
@@ -29,6 +35,7 @@ import { TransactionService } from './services/transactionService';
 import { AppError } from './utils';
 
 export interface Services {
+  auth: AuthService;
   accounts: AccountService;
   attachments: AttachmentService;
   batches: BatchService;
@@ -60,24 +67,28 @@ export async function buildApp(
   const db = opts.db ?? (await openDatabase(config.databaseUrl));
   const attachmentsDir = config.attachmentsDir ?? defaultAttachmentsDir();
   const services: Services = {
-    accounts: new AccountService(db, config.deviceId),
-    attachments: new AttachmentService(db, config.deviceId, attachmentsDir),
-    batches: new BatchService(db, config.deviceId),
-    categories: new CategoryService(db, config.deviceId),
-    contracts: new ContractService(db, config.deviceId),
-    counterparties: new CounterpartyService(db, config.deviceId),
-    transactions: new TransactionService(db, config.deviceId, attachmentsDir),
-    imports: new ImportService(db, config.deviceId, attachmentsDir),
-    overview: new OverviewService(db, config.deviceId),
-    projects: new ProjectService(db, config.deviceId, attachmentsDir),
-    regions: new RegionService(db, config.deviceId)
+    auth: new AuthService(db, parseJwtSecret(config.jwtSecret)),
+    accounts: new AccountService(db),
+    attachments: new AttachmentService(db, attachmentsDir),
+    batches: new BatchService(db),
+    categories: new CategoryService(db),
+    contracts: new ContractService(db),
+    counterparties: new CounterpartyService(db),
+    transactions: new TransactionService(db, attachmentsDir),
+    imports: new ImportService(db, attachmentsDir),
+    overview: new OverviewService(db),
+    projects: new ProjectService(db, attachmentsDir),
+    regions: new RegionService(db)
   };
   await services.categories.seedDefaults();
+  // 用户表为空时，用环境变量里的账号创建第一个管理员（之后不再读取）
+  await services.auth.bootstrapAdmin(config.bootstrapAdmin?.username, config.bootstrapAdmin?.password);
 
   const app = Fastify({ logger: opts.logger ?? false });
 
   // Tauri WebView 的 Origin 为 tauri://localhost 或 http://tauri.localhost，开发时为 vite 端口
-  await app.register(cors, { origin: true });
+  await app.register(cors, { origin: true, credentials: true });
+  await app.register(cookie);
   await app.register(multipart, { limits: { fileSize: 20 * 1024 * 1024 } });
 
   app.setErrorHandler((err, _req, reply) => {
@@ -96,8 +107,13 @@ export async function buildApp(
     return reply.status(500).send({ code: 'INTERNAL', message: '服务器内部错误' });
   });
 
-  app.get('/api/health', async () => ({ ok: true, time: new Date().toISOString() }));
+  // 鉴权必须先于所有业务路由安装：每个路由必须声明访问级别，漏声明则启动失败
+  installAuth(app, services.auth);
 
+  app.get('/api/health', { config: { access: 'public' } }, async () => ({ ok: true, time: new Date().toISOString() }));
+
+  registerAuthRoutes(app, services.auth, { secureCookie: config.secureCookie });
+  registerAuditRoutes(app, db);
   registerAccountRoutes(app, services);
   registerBatchRoutes(app, services);
   registerCategoryRoutes(app, services);

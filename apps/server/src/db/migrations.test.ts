@@ -103,9 +103,45 @@ describe('PostgreSQL 初始 schema', () => {
       "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' ORDER BY table_name"
     );
     expect(rows.map((r) => r.table_name)).toEqual([
-      'account', 'audit_log', 'batch', 'batch_attachment', 'category', 'contract', 'counterparty',
+      'account', 'app_user', 'audit_log', 'auth_session', 'batch', 'batch_attachment', 'category', 'contract', 'counterparty',
       'import_batch', 'project', 'project_posting', 'region', 'schema_migrations', 'tx', 'tx_attachment', 'tx_line'
     ]);
+  });
+
+  it('v2 从 v1 升级：已有审计与业务数据不丢，审计新增的操作人列取默认空串', async () => {
+    t = await createTestDb({ migrate: false });
+    const { db } = t;
+    // 手工只执行 v1（模拟第一期的已有库），写入数据后再升级
+    const v1 = migrations.find((m) => m.version === 1)!;
+    await db.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)');
+    await db.exec(v1.sql);
+    await db.run('INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, ?, ?)', v1.name, NOW);
+    await db.run(`INSERT INTO account (id,name,type,opening_balance,created_at,updated_at,device_id) VALUES ('a1','现金','cash',100,?,?,'dev-old')`, NOW, NOW);
+    await db.run(`INSERT INTO audit_log (id,entity,entity_id,action,device_id,created_at) VALUES ('l1','account','a1','create','dev-old',?)`, NOW);
+
+    await runMigrations(db);
+
+    expect(await db.get('SELECT MAX(version) AS v FROM schema_migrations')).toEqual({ v: Math.max(...migrations.map((m) => m.version)) });
+    expect(await db.get("SELECT name, opening_balance, device_id FROM account WHERE id = 'a1'")).toEqual({ name: '现金', opening_balance: 100, device_id: 'dev-old' });
+    expect(await db.get("SELECT device_id, actor_id, actor_name FROM audit_log WHERE id = 'l1'")).toEqual({ device_id: 'dev-old', actor_id: '', actor_name: '' });
+    expect(await db.get('SELECT COUNT(*) AS n FROM app_user')).toEqual({ n: 0 });
+  });
+
+  it('用户名不区分大小写唯一；角色只允许 admin / accountant；refresh 哈希唯一', async () => {
+    t = await createTestDb();
+    const { db } = t;
+    const user = (id: string, name: string, role = 'admin') =>
+      db.run(
+        `INSERT INTO app_user (id,username,display_name,role,password_hash,created_at,updated_at) VALUES (?,?,?,?,'h',?,?)`,
+        id, name, name, role, NOW, NOW
+      );
+    await user('u1', 'Alice');
+    await expect(user('u2', 'alice')).rejects.toThrow(/unique|duplicate/i);
+    await expect(user('u3', 'bob', 'cashier')).rejects.toThrow();
+    const session = (id: string, hash: string) =>
+      db.run(`INSERT INTO auth_session (id,user_id,refresh_hash,created_at,last_used_at,expires_at) VALUES (?, 'u1', ?, ?, ?, ?)`, id, hash, NOW, NOW, NOW);
+    await session('s1', 'hh');
+    await expect(session('s2', 'hh')).rejects.toThrow(/unique|duplicate/i);
   });
 
   it('内置往来单位：上海院、王荣霞、博越、锐辰、陈沛，按顺序、均为内置', async () => {

@@ -263,5 +263,52 @@ export const migrations: Migration[] = [
         (gen_random_uuid()::text, '锐辰',   0, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), 1, 4),
         (gen_random_uuid()::text, '陈沛',   0, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), 1, 5);
     `
+  },
+  {
+    // 多用户改造·第二期：用户 / 会话 / 审计操作人。
+    // 业务表的 device_id 列不改名：新数据里它存「最后操作人的用户 id」（旧数据仍是设备标识，不迁移）。
+    version: 2,
+    name: 'users_sessions_audit_actor',
+    sql: `
+      -- 用户：固定角色 admin（管理员）/ accountant（会计）；停用 = active 0（不物理删除，审计里仍引用其 id）
+      CREATE TABLE app_user (
+        id                TEXT PRIMARY KEY,
+        username          TEXT NOT NULL,
+        display_name      TEXT NOT NULL,
+        role              TEXT NOT NULL CHECK (role IN ('admin','accountant')),
+        password_hash     TEXT NOT NULL,
+        active            SMALLINT NOT NULL DEFAULT 1 CHECK (active IN (0,1)),
+        failed_attempts   INTEGER NOT NULL DEFAULT 0,
+        locked_until      TEXT,
+        created_at        TEXT NOT NULL,
+        updated_at        TEXT NOT NULL,
+        version           INTEGER NOT NULL DEFAULT 1,
+        seq               BIGINT GENERATED ALWAYS AS IDENTITY
+      );
+      -- 用户名不区分大小写唯一（含已停用的，避免重名后审计混淆）
+      CREATE UNIQUE INDEX uq_app_user_username ON app_user(lower(username));
+
+      -- 登录会话：refresh token 只存哈希；每次刷新轮换（旧 token 再次出现 = 被盗用，整条会话作废）
+      CREATE TABLE auth_session (
+        id              TEXT PRIMARY KEY,
+        user_id         TEXT NOT NULL REFERENCES app_user(id),
+        refresh_hash    TEXT NOT NULL,
+        prev_hash       TEXT,                      -- 上一个 refresh token 的哈希：用来识别重放
+        created_at      TEXT NOT NULL,
+        last_used_at    TEXT NOT NULL,
+        expires_at      TEXT NOT NULL,
+        revoked_at      TEXT,
+        user_agent      TEXT NOT NULL DEFAULT '',
+        seq             BIGINT GENERATED ALWAYS AS IDENTITY
+      );
+      CREATE UNIQUE INDEX uq_auth_session_refresh ON auth_session(refresh_hash);
+      CREATE INDEX idx_auth_session_prev ON auth_session(prev_hash);
+      CREATE INDEX idx_auth_session_user ON auth_session(user_id) WHERE revoked_at IS NULL;
+
+      -- 审计：增加操作人（用户名是快照，用户改名 / 停用后审计仍可读）
+      ALTER TABLE audit_log ADD COLUMN actor_id   TEXT NOT NULL DEFAULT '';
+      ALTER TABLE audit_log ADD COLUMN actor_name TEXT NOT NULL DEFAULT '';
+      CREATE INDEX idx_audit_actor ON audit_log(actor_id);
+    `
   }
 ];

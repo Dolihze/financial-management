@@ -14,11 +14,8 @@ function monthRange(month: string): { start: string; next: string } {
 export class OverviewService {
   private readonly accounts: AccountService;
 
-  constructor(
-    private readonly db: Db,
-    deviceId: string
-  ) {
-    this.accounts = new AccountService(db, deviceId);
+  constructor(private readonly db: Db) {
+    this.accounts = new AccountService(db);
   }
 
   /** 公司账目总览：现有金额、各账户余额、借款/贷款累计、本月收支、近 6 个月趋势、本月支出分类 */

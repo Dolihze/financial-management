@@ -2,6 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PROJECT_AREAS } from '@fm/shared';
 import type { Services } from '../app';
+import { access, actorOf } from '../auth/plugin';
+import { versionOnly } from './versioned';
 
 /** 区域：仅甘肃电信 / 安徽铁通 */
 const areaSchema = z.enum(PROJECT_AREAS, { message: `区域只能是：${PROJECT_AREAS.join('、')}` });
@@ -31,28 +33,30 @@ const baseSchema = z.object({
 /** 新增合同必须指定所属批次 */
 const createSchema = baseSchema.extend({ batchId: z.string().min(1, '请选择所属批次') });
 /** 修改合同：batchId 可省略（保持不变），指定则移到该批次 */
-const updateSchema = baseSchema.extend({ batchId: z.string().min(1).optional() });
+const updateSchema = baseSchema.extend({ batchId: z.string().min(1).optional(), version: z.number().int() });
 
 export function registerContractRoutes(app: FastifyInstance, { contracts }: Services): void {
   /** 合同列表；?batchId=xxx 只返回该批次下的合同；?area= 只返回属于该区域批次的合同 */
-  app.get('/api/contracts', async (req) => {
+  app.get('/api/contracts', { config: access('data:read') }, async (req) => {
     const { batchId, area } = z.object({ batchId: z.string().min(1).optional(), area: areaSchema.optional() }).parse(req.query);
     return contracts.list(batchId, area);
   });
 
-  app.get('/api/contracts/:id', async (req) => contracts.get((req.params as { id: string }).id));
+  app.get('/api/contracts/:id', { config: access('data:read') }, async (req) => contracts.get((req.params as { id: string }).id));
 
   /** 新增合同：归属某个批次，从未结算项目里挑选并设置合同价 */
-  app.post('/api/contracts', async (req, reply) => {
-    const created = await contracts.create(createSchema.parse(req.body));
+  app.post('/api/contracts', { config: access('data:write') }, async (req, reply) => {
+    const created = await contracts.create(actorOf(req), createSchema.parse(req.body));
     return reply.status(201).send(created);
   });
 
   /** 修改合同编号 / 所属批次与其下项目的合同价 */
-  app.patch('/api/contracts/:id', async (req) =>
-    contracts.update((req.params as { id: string }).id, updateSchema.parse(req.body))
+  app.patch('/api/contracts/:id', { config: access('data:write') }, async (req) =>
+    contracts.update(actorOf(req), (req.params as { id: string }).id, updateSchema.parse(req.body))
   );
 
   /** 「删除」合同：不物理删除，仅归档，并清空其下项目的合同归属 */
-  app.post('/api/contracts/:id/archive', async (req) => contracts.archive((req.params as { id: string }).id));
+  app.post('/api/contracts/:id/archive', { config: access('data:write') }, async (req) =>
+    contracts.archive(actorOf(req), (req.params as { id: string }).id, versionOnly(req.body))
+  );
 }

@@ -1,0 +1,127 @@
+import { USER_ROLES } from '@fm/shared';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { access, actorOf } from '../auth/plugin';
+import type { AuthService, Tokens } from '../auth/authService';
+import { REFRESH_TTL_MS } from '../auth/tokens';
+import { AppError } from '../utils';
+
+export const REFRESH_COOKIE = 'fm_refresh';
+/** Cookie 只在刷新 / 登出路径上发送，其他接口请求不会带上它 */
+const COOKIE_PATH = '/api/auth';
+
+const loginSchema = z.object({
+  username: z.string().trim().min(1).max(50),
+  password: z.string().min(1).max(128),
+  /** 桌面端（不方便用 Cookie）声明要在响应体里拿到 refresh token */
+  returnRefreshToken: z.boolean().optional()
+});
+
+const refreshSchema = z.object({
+  refreshToken: z.string().min(10).max(200).optional(),
+  returnRefreshToken: z.boolean().optional()
+});
+
+const changePasswordSchema = z.object({
+  oldPassword: z.string().min(1).max(128),
+  newPassword: z.string().min(1).max(128)
+});
+
+const createUserSchema = z.object({
+  username: z.string().trim().min(2).max(50).regex(/^[A-Za-z0-9_.\-\u4e00-\u9fa5]+$/, '用户名只能包含字母、数字、中文和 _ . -'),
+  displayName: z.string().trim().max(50).default(''),
+  role: z.enum(USER_ROLES),
+  password: z.string().min(1).max(128)
+});
+
+const updateUserSchema = z.object({
+  version: z.number().int(),
+  displayName: z.string().trim().min(1).max(50).optional(),
+  role: z.enum(USER_ROLES).optional(),
+  active: z.boolean().optional()
+});
+
+const resetPasswordSchema = z.object({
+  version: z.number().int(),
+  newPassword: z.string().min(1).max(128)
+});
+
+export interface AuthRouteOptions {
+  /** Cookie 是否加 Secure（HTTPS 部署时必须为 true；本机 http 开发为 false） */
+  secureCookie: boolean;
+}
+
+export function registerAuthRoutes(app: FastifyInstance, auth: AuthService, opts: AuthRouteOptions): void {
+  const setRefreshCookie = (reply: FastifyReply, token: string) =>
+    reply.setCookie(REFRESH_COOKIE, token, {
+      httpOnly: true,
+      secure: opts.secureCookie,
+      sameSite: 'strict',
+      path: COOKIE_PATH,
+      maxAge: Math.floor(REFRESH_TTL_MS / 1000)
+    });
+  const clearRefreshCookie = (reply: FastifyReply) => reply.clearCookie(REFRESH_COOKIE, { path: COOKIE_PATH });
+
+  /** 响应体：默认不带 refresh token（Web 靠 HttpOnly Cookie）；桌面端声明 returnRefreshToken 才带 */
+  const respond = (reply: FastifyReply, tokens: Tokens, returnRefreshToken: boolean | undefined) => {
+    setRefreshCookie(reply, tokens.refreshToken);
+    return { ...tokens.result, ...(returnRefreshToken ? { refreshToken: tokens.refreshToken } : {}) };
+  };
+
+  const clientOf = (req: FastifyRequest) => ({ userAgent: String(req.headers['user-agent'] ?? '') });
+
+  app.post('/api/auth/login', { config: access('public') }, async (req, reply) => {
+    const body = loginSchema.parse(req.body);
+    const tokens = await auth.login(body.username, body.password, clientOf(req));
+    return respond(reply, tokens, body.returnRefreshToken);
+  });
+
+  // refresh token 优先取请求体（桌面端），否则取 Cookie（Web）
+  app.post('/api/auth/refresh', { config: access('public') }, async (req, reply) => {
+    const body = refreshSchema.parse(req.body ?? {});
+    const token = body.refreshToken ?? req.cookies[REFRESH_COOKIE];
+    if (!token) throw new AppError('登录已失效，请重新登录', 401, 'INVALID_REFRESH');
+    try {
+      return respond(reply, await auth.refresh(token), body.returnRefreshToken ?? body.refreshToken !== undefined);
+    } catch (e) {
+      clearRefreshCookie(reply);
+      throw e;
+    }
+  });
+
+  // 登出：凭 refresh token（access 过期了也能登出），顺带清 Cookie
+  app.post('/api/auth/logout', { config: access('public') }, async (req, reply) => {
+    const body = refreshSchema.parse(req.body ?? {});
+    const token = body.refreshToken ?? req.cookies[REFRESH_COOKIE];
+    if (token) await auth.logoutByRefreshToken(token);
+    clearRefreshCookie(reply);
+    return { ok: true };
+  });
+
+  app.get('/api/auth/me', { config: access('authenticated') }, async (req) => req.user);
+
+  app.post('/api/auth/change-password', { config: access('authenticated') }, async (req) => {
+    const body = changePasswordSchema.parse(req.body);
+    await auth.changeOwnPassword(req.user!, req.sessionId!, body.oldPassword, body.newPassword);
+    return { ok: true };
+  });
+
+  // ---------- 用户管理（仅管理员） ----------
+  app.get('/api/users', { config: access('user:manage') }, async () => auth.listUsers());
+
+  app.post('/api/users', { config: access('user:manage') }, async (req, reply) => {
+    const body = createUserSchema.parse(req.body);
+    return reply.status(201).send(await auth.createUser(actorOf(req), body));
+  });
+
+  app.patch('/api/users/:id', { config: access('user:manage') }, async (req) => {
+    const { version, ...patch } = updateUserSchema.parse(req.body);
+    return auth.updateUser(actorOf(req), (req.params as { id: string }).id, patch, version);
+  });
+
+  app.post('/api/users/:id/reset-password', { config: access('user:manage') }, async (req) => {
+    const body = resetPasswordSchema.parse(req.body);
+    await auth.resetPassword(actorOf(req), (req.params as { id: string }).id, body.newPassword, body.version);
+    return { ok: true };
+  });
+}

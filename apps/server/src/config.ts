@@ -1,5 +1,6 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { validateJwtSecret } from './auth/tokens';
 
 export interface AppConfig {
   host: string;
@@ -9,8 +10,15 @@ export interface AppConfig {
    * 生产环境必须通过环境变量 DATABASE_URL 提供；开发环境由 `npm run dev` 自动拉起本地嵌入式 PG 并注入。
    */
   databaseUrl: string;
-  /** 设备 ID：审计日志里标记数据来源（多用户登录上线后由登录用户取代） */
-  deviceId: string;
+  /**
+   * JWT 签名密钥（环境变量 FM_JWT_SECRET，至少 32 字节的随机串）。缺失或太短后端拒绝启动。
+   * 开发环境由 npm run dev 自动注入固定的开发密钥（DEV_JWT_SECRET），生产必须自行配置。
+   */
+  jwtSecret: string;
+  /** 首个管理员（仅在用户表为空时创建，之后不再读取）：环境变量 FM_BOOTSTRAP_ADMIN_USER / FM_BOOTSTRAP_ADMIN_PASSWORD */
+  bootstrapAdmin?: { username: string; password: string };
+  /** 刷新令牌 Cookie 是否带 Secure：HTTPS 部署必须为 true（FM_COOKIE_SECURE=1）；本机 http 开发为 false */
+  secureCookie: boolean;
   /**
    * 流水附件（图片/文件）的存放目录。缺省时用 defaultAttachmentsDir() 推导。
    * 注意：这是本机文件系统目录，多实例部署前需要换成对象存储（见改造计划第三期）。
@@ -37,6 +45,9 @@ export const DEV_DB_NAME = 'financial_management';
 export const DEMO_DB_NAME = 'financial_management_demo';
 export const DEV_PG_USER = 'postgres';
 export const DEV_PG_PASSWORD = 'fm_dev_password';
+
+/** 开发 / 测试用的固定 JWT 密钥（只允许在非生产环境使用；生产必须设置 FM_JWT_SECRET） */
+export const DEV_JWT_SECRET = 'dev-only-jwt-secret-do-not-use-in-production-0123456789';
 
 export function defaultDataDir(): string {
   const base = process.env.APPDATA ?? join(homedir(), '.config');
@@ -80,13 +91,21 @@ export function parseDatabaseUrl(raw: string | undefined): string {
   return url;
 }
 
+function bootstrapFromEnv(): { bootstrapAdmin?: { username: string; password: string } } {
+  const username = process.env.FM_BOOTSTRAP_ADMIN_USER;
+  const password = process.env.FM_BOOTSTRAP_ADMIN_PASSWORD;
+  return username && password ? { bootstrapAdmin: { username, password } } : {};
+}
+
 export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
     // 开发默认只监听本机回环地址；上线部署（容器 / 云服务器）通过 FM_HOST=0.0.0.0 对外监听，并置于 HTTPS 反向代理之后
     host: process.env.FM_HOST ?? '127.0.0.1',
     port: parsePort(process.env.FM_PORT),
     databaseUrl: overrides.databaseUrl ?? parseDatabaseUrl(process.env.DATABASE_URL),
-    deviceId: process.env.FM_DEVICE_ID ?? 'server',
+    jwtSecret: overrides.jwtSecret ?? validateJwtSecret(process.env.FM_JWT_SECRET), // 校验规则只在 auth/tokens.ts 一处
+    ...bootstrapFromEnv(),
+    secureCookie: process.env.FM_COOKIE_SECURE === '1',
     ...overrides
   };
 }

@@ -1,0 +1,76 @@
+/**
+ * 用户 / 角色 / 权限（前后端共用）。
+ *
+ * 固定两个角色：管理员（admin）、会计（accountant）。路由与菜单都按「权限点」判断，不直接写角色名；
+ * 以后调整角色能力只改 ROLE_PERMISSIONS 这一处。
+ */
+export const USER_ROLES = ['admin', 'accountant'] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
+export const USER_ROLE_LABELS: Record<UserRole, string> = {
+  admin: '管理员',
+  accountant: '会计'
+};
+
+/**
+ * 权限点：
+ * - data:read   查看全部业务数据（账户 / 流水 / 总览 / 项目 / 合同 / 批次 / 附件）；所有登录用户都有
+ * - data:write  业务数据的新增 / 修改 / 删除 / 导入 / 存档 / 附件上传（所有业务写操作）
+ * - user:manage 用户管理（新增 / 停用 / 重置密码 / 改角色）与查看审计日志
+ */
+export const PERMISSIONS = ['data:read', 'data:write', 'user:manage'] as const;
+export type Permission = (typeof PERMISSIONS)[number];
+
+export const ROLE_PERMISSIONS: Record<UserRole, readonly Permission[]> = {
+  admin: ['data:read', 'data:write', 'user:manage'],
+  accountant: ['data:read', 'data:write']
+};
+
+export function hasPermission(role: UserRole, permission: Permission): boolean {
+  return ROLE_PERMISSIONS[role].includes(permission);
+}
+
+/** 同一账号同时在线（未过期未撤销的会话）上限：超出时最早的会话被挤下线 */
+export const MAX_SESSIONS_PER_USER = 5;
+
+/** 当前登录用户（不含密码等敏感信息） */
+export interface CurrentUser {
+  id: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+}
+
+/** 用户管理列表里的用户 */
+export interface UserAccount extends CurrentUser {
+  active: boolean;
+  /** 在线会话数（未过期未撤销） */
+  sessionCount: number;
+  createdAt: string;
+  updatedAt: string;
+  version: number;
+}
+
+export interface LoginInput {
+  username: string;
+  password: string;
+}
+
+/** 登录 / 刷新的响应：accessToken 放内存，refresh token 在 HttpOnly Cookie 里（桌面端可由 body 带回） */
+export interface AuthResult {
+  accessToken: string;
+  /** access token 的有效秒数 */
+  expiresIn: number;
+  user: CurrentUser;
+  /** 仅当请求声明 `returnRefreshToken: true`（Tauri 桌面端，不用 Cookie）时返回 */
+  refreshToken?: string;
+}
+
+/** 密码规则：至少 8 位，必须同时包含字母和数字 */
+export const PASSWORD_MIN_LENGTH = 8;
+export function passwordProblem(pw: string): string | null {
+  if (pw.length < PASSWORD_MIN_LENGTH) return `密码至少 ${PASSWORD_MIN_LENGTH} 位`;
+  if (pw.length > 128) return '密码不能超过 128 位';
+  if (!/[A-Za-z]/.test(pw) || !/\d/.test(pw)) return '密码必须同时包含字母和数字';
+  return null;
+}

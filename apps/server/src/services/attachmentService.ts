@@ -1,6 +1,7 @@
 import { createReadStream, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import type { BatchAttachment, TransactionAttachment } from '@fm/shared';
+import type { Actor } from '../auth/actor';
 import type { Db } from '../db/database';
 import { AppError, newId, nowIso } from '../utils';
 import { writeAudit } from './audit';
@@ -75,7 +76,6 @@ export function sanitizeFileName(raw: string): string {
 export class AttachmentService {
   constructor(
     private readonly db: Db,
-    private readonly deviceId: string,
     private readonly dir: string
   ) {}
 
@@ -100,7 +100,7 @@ export class AttachmentService {
    * 给流水添加一个附件：先把文件落盘，再在事务里写元数据与审计；元数据写失败时删除刚落盘的文件，
    * 保证不会留下「库里有记录但没有文件」的坏数据。
    */
-  async add(txId: string, file: { fileName: string; mimeType: string; data: Buffer }): Promise<TransactionAttachment> {
+  async add(actor: Actor, txId: string, file: { fileName: string; mimeType: string; data: Buffer }): Promise<TransactionAttachment> {
     await this.assertTxExists(txId);
     if (file.data.length === 0) throw new AppError('文件内容为空', 400, 'VALIDATION');
     if (file.data.length > MAX_ATTACHMENT_BYTES) {
@@ -123,9 +123,9 @@ export class AttachmentService {
         await tx.run(
           `INSERT INTO tx_attachment (id, tx_id, file_name, stored_name, mime_type, size, created_at, device_id)
            VALUES (?,?,?,?,?,?,?,?)`,
-          id, txId, fileName, storedName, mimeType, file.data.length, nowIso(), this.deviceId
+          id, txId, fileName, storedName, mimeType, file.data.length, nowIso(), actor.id
         );
-        await writeAudit(tx, this.deviceId, 'tx', txId, 'attach', { attachmentId: id, fileName, size: file.data.length });
+        await writeAudit(tx, actor, 'tx', txId, 'attach', { attachmentId: id, fileName, size: file.data.length });
       });
     } catch (e) {
       try {
@@ -148,11 +148,11 @@ export class AttachmentService {
    * 「删除」流水文件 = 软删除（与批次文件一致）：只标记 deleted_at 并写审计，记录与磁盘文件保留。
    * 之后列表、下载都不再返回它，也不占用「最多 20 个」的名额。整笔流水被删除时才会连文件一并清理。
    */
-  async remove(id: string): Promise<TransactionAttachment> {
+  async remove(actor: Actor, id: string): Promise<TransactionAttachment> {
     const cur = await this.get(id);
     await this.db.transaction(async (tx) => {
       await tx.run('UPDATE tx_attachment SET deleted_at = ? WHERE id = ?', nowIso(), id);
-      await writeAudit(tx, this.deviceId, 'tx', cur.txId, 'detach', { attachmentId: id, fileName: cur.fileName, size: cur.size });
+      await writeAudit(tx, actor, 'tx', cur.txId, 'detach', { attachmentId: id, fileName: cur.fileName, size: cur.size });
     });
     return cur;
   }
@@ -182,7 +182,7 @@ export class AttachmentService {
   }
 
   /** 给批次添加一个附件：落盘与事务/回滚策略同 add() */
-  async addToBatch(batchId: string, file: { fileName: string; mimeType: string; data: Buffer }): Promise<BatchAttachment> {
+  async addToBatch(actor: Actor, batchId: string, file: { fileName: string; mimeType: string; data: Buffer }): Promise<BatchAttachment> {
     await this.assertBatchExists(batchId);
     await assertBatchWritable(this.db, batchId); // 存档批次不能再上传文件
     if (file.data.length === 0) throw new AppError('文件内容为空', 400, 'VALIDATION');
@@ -211,9 +211,9 @@ export class AttachmentService {
         await tx.run(
           `INSERT INTO batch_attachment (id, batch_id, file_name, stored_name, mime_type, size, created_at, device_id)
            VALUES (?,?,?,?,?,?,?,?)`,
-          id, batchId, fileName, storedName, mimeType, file.data.length, nowIso(), this.deviceId
+          id, batchId, fileName, storedName, mimeType, file.data.length, nowIso(), actor.id
         );
-        await writeAudit(tx, this.deviceId, 'batch', batchId, 'attach', { attachmentId: id, fileName, size: file.data.length });
+        await writeAudit(tx, actor, 'batch', batchId, 'attach', { attachmentId: id, fileName, size: file.data.length });
       });
     } catch (e) {
       try {
@@ -236,13 +236,13 @@ export class AttachmentService {
    * 「删除」批次文件 = 软删除：只标记 deleted_at 并写审计，记录与磁盘文件都保留（不物理删除财务数据）。
    * 之后列表、下载都不再返回它，也不占用「最多 20 个」的名额。
    */
-  async removeBatchAttachment(id: string): Promise<BatchAttachment> {
+  async removeBatchAttachment(actor: Actor, id: string): Promise<BatchAttachment> {
     const cur = await this.getBatchAttachment(id);
     await this.db.transaction(async (tx) => {
       await tx.get('SELECT id FROM batch WHERE id = ? FOR UPDATE', cur.batchId);
       await assertBatchWritable(tx, cur.batchId); // 存档批次不能再删除文件
       await tx.run('UPDATE batch_attachment SET deleted_at = ? WHERE id = ?', nowIso(), id);
-      await writeAudit(tx, this.deviceId, 'batch', cur.batchId, 'detach', {
+      await writeAudit(tx, actor, 'batch', cur.batchId, 'detach', {
         attachmentId: id,
         fileName: cur.fileName,
         size: cur.size

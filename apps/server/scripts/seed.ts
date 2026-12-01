@@ -26,8 +26,12 @@ import { assertSafeSeedTarget } from './seedGuard';
 import { AccountService } from '../src/services/accountService';
 import { CategoryService } from '../src/services/categoryService';
 import { CounterpartyService } from '../src/services/counterpartyService';
-
 import { TransactionService } from '../src/services/transactionService';
+import type { Actor } from '../src/auth/actor';
+
+
+/** seed 脚本的操作人：审计里能看出这批数据是脚本生成的 */
+const SEED_ACTOR: Actor = { id: 'seed', name: 'seed 脚本' };
 
 // ---------------------------------------------------------------------------
 // 参数
@@ -215,23 +219,23 @@ async function main() {
     await admin.end();
   }
 
-  const deviceId = 'seed';
+  const actor = SEED_ACTOR;
   const db = await openDatabase(dbUrl);
-  const accounts = new AccountService(db, deviceId);
-  const categories = new CategoryService(db, deviceId);
-  const counterparties = new CounterpartyService(db, deviceId);
-  const txs = new TransactionService(db, deviceId);
+  const accounts = new AccountService(db);
+  const categories = new CategoryService(db);
+  const counterparties = new CounterpartyService(db);
+  const txs = new TransactionService(db);
 
   await categories.seedDefaults();
   // 默认只有「其他收入」；演示库额外新增几个用户自定义收入分类
-  for (const name of ['主营业务收入', '其他业务收入', '利息收入']) await categories.create({ name, kind: 'income' });
+  for (const name of ['主营业务收入', '其他业务收入', '利息收入']) await categories.create(actor, { name, kind: 'income' });
 
   const r = makeRng(opt.seed);
 
   // 1) 账户
   const accId = new Map<string, string>();
   for (const a of ACCOUNTS) {
-    accId.set(a.name, (await accounts.create({ name: a.name, type: a.type, openingBalance: a.opening, bankName: a.bankName, accountNo: a.accountNo, note: a.note })).id);
+    accId.set(a.name, (await accounts.create(actor, { name: a.name, type: a.type, openingBalance: a.opening, bankName: a.bankName, accountNo: a.accountNo, note: a.note })).id);
   }
   const catId = new Map((await categories.list()).map((c) => [`${c.kind}:${c.name}`, c.id] as const));
   const A = (name: string) => accId.get(name)!;
@@ -331,18 +335,18 @@ async function main() {
 
   // 3) 往来单位名称 -> id：不存在的经服务层创建（有审计日志）
   for (const name of new Set(ensured.map((p) => p.counterpartyId).filter((n): n is string => Boolean(n)))) {
-    if (!cpIds.has(name)) cpIds.set(name, (await counterparties.create({ name })).id);
+    if (!cpIds.has(name)) cpIds.set(name, (await counterparties.create(actor, { name })).id);
   }
   for (const p of ensured) if (p.counterpartyId) p.counterpartyId = cpIds.get(p.counterpartyId)!;
 
   // 4) 入库（整批一个事务，速度快且要么全成功）
   await db.transaction(async (tx) => {
-    for (const p of ensured) await txs.insertWithinTx(tx, p);
+    for (const p of ensured) await txs.insertWithinTx(tx, actor, p);
   });
 
   // 5) 归档一个零余额的旧账户，演示"归档"（不影响总览）
-  const old = await accounts.create({ name: '原中国银行账户（已销户）', type: 'bank', bankName: '中国银行杭州分行', accountNo: '368900000099001122', openingBalance: 0, note: '2024 年销户' });
-  await accounts.archive(old.id);
+  const old = await accounts.create(actor, { name: '原中国银行账户（已销户）', type: 'bank', bankName: '中国银行杭州分行', accountNo: '368900000099001122', openingBalance: 0, note: '2024 年销户' });
+  await accounts.archive(actor, old.id, old.version);
 
   // 汇总
   const list = await accounts.list();

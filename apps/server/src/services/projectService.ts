@@ -15,9 +15,10 @@ import {
   type ProjectPostingKind,
   type UpdateProjectInput
 } from '@fm/shared';
+import type { Actor } from '../auth/actor';
 import { isUniqueViolation, type Db, type Queryable, type Tx } from '../db/database';
 import { raceWindow } from '../testing/hooks';
-import { AppError, newId, nowIso } from '../utils';
+import { AppError, assertUpdated, assertVersion, newId, nowIso } from '../utils';
 import { writeAudit } from './audit';
 import { MAX_BATCH_NO, UNBATCHED_NO } from './batchService';
 import { batchTitleOf, MAX_BATCH_YEAR, MIN_BATCH_YEAR } from '@fm/shared';
@@ -73,6 +74,7 @@ interface ProjectRow {
   note: string;
   created_at: string;
   updated_at: string;
+  version: number;
 }
 
 const toProject = (r: ProjectRow, postedKinds: ProjectPostingKind[] = []): Project => ({
@@ -94,7 +96,8 @@ const toProject = (r: ProjectRow, postedKinds: ProjectPostingKind[] = []): Proje
   note: r.note,
   postedKinds,
   createdAt: r.created_at,
-  updatedAt: r.updated_at
+  updatedAt: r.updated_at,
+  version: r.version
 });
 
 /**
@@ -209,10 +212,9 @@ export class ProjectService {
 
   constructor(
     private readonly db: Db,
-    private readonly deviceId: string,
     attachmentsDir?: string
   ) {
-    this.txService = new TransactionService(db, deviceId, attachmentsDir);
+    this.txService = new TransactionService(db, attachmentsDir);
   }
 
   /** 入账流水的内置分类 id；分类不存在（极端情况，如被手工改库）返回 null，入账仍可进行但不带分类 */
@@ -299,7 +301,7 @@ export class ProjectService {
    * 新建项目（未结算项目表的「新建项目」）：不归属合同（即未结算）、企信收到钱/支付下家/支付陈沛 = 否，不入账。
    * 项目名称在未归档项目中唯一（Excel 导入以名称匹配）。
    */
-  async create(input: CreateProjectInput): Promise<Project> {
+  async create(actor: Actor, input: CreateProjectInput): Promise<Project> {
     const name = input.name.trim();
     if (!name) throw new AppError('项目名称不能为空', 400, 'VALIDATION');
     const clash = await this.db.get('SELECT 1 AS x FROM project WHERE name = ? AND archived = 0', name);
@@ -315,7 +317,7 @@ export class ProjectService {
              VALUES (?,NULL,'',NULL,?,?,?,?,?,?,?,?,0,0,0,?,0,?,?,?)`,
             id, input.area ?? DEFAULT_PROJECT_AREA, input.region.trim(), name,
             input.contractPrice, input.qxReceived, input.qxSubcontractFee, input.chenPei, input.qxProfit,
-            (input.note ?? '').trim(), now, now, this.deviceId
+            (input.note ?? '').trim(), now, now, actor.id
           )
         );
       } catch (e) {
@@ -323,7 +325,7 @@ export class ProjectService {
         if (isUniqueViolation(e)) throw new AppError(`项目名称「${name}」已存在，请换一个名称`, 409, 'DUPLICATE_NAME');
         throw e;
       }
-      await writeAudit(tx, this.deviceId, 'project', id, 'create', {
+      await writeAudit(tx, actor, 'project', id, 'create', {
         name, area: input.area ?? DEFAULT_PROJECT_AREA, region: input.region.trim(), contractPrice: input.contractPrice
       });
     });
@@ -352,7 +354,8 @@ export class ProjectService {
    * 返回每个项目更新后的状态与被调整的流水数。
    */
   async batchRecalc(
-    items: Array<{ id: string; qxReceived: number; qxSubcontractFee: number; chenPei: number; qxProfit: number }>
+    actor: Actor,
+    items: Array<{ id: string; version: number; qxReceived: number; qxSubcontractFee: number; chenPei: number; qxProfit: number }>
   ): Promise<{ projects: Project[]; adjustedTransactions: number }> {
     if (items.length === 0) throw new AppError('请至少选择一个项目', 400, 'VALIDATION');
     const ids = items.map((i) => i.id);
@@ -367,6 +370,7 @@ export class ProjectService {
       for (const it of items) {
         const cur = await this.get(it.id, tx);
         await assertProjectWritable(tx, it.id);
+        assertVersion(cur.version, it.version, `项目「${cur.name}」`);
         for (const kind of cur.postedKinds) {
           const rule = POSTING_RULES[kind];
           if (it[rule.amount] <= 0) {
@@ -380,10 +384,11 @@ export class ProjectService {
       const now = nowIso();
       for (const it of items) {
         const cur = currents.get(it.id)!;
-        await tx.run(
-          'UPDATE project SET qx_received=?, qx_subcontract_fee=?, chen_pei=?, qx_profit=?, updated_at=?, version=version+1 WHERE id=?',
-          it.qxReceived, it.qxSubcontractFee, it.chenPei, it.qxProfit, now, it.id
+        const { changes } = await tx.run(
+          'UPDATE project SET qx_received=?, qx_subcontract_fee=?, chen_pei=?, qx_profit=?, updated_at=?, version=version+1, device_id=? WHERE id=? AND version=?',
+          it.qxReceived, it.qxSubcontractFee, it.chenPei, it.qxProfit, now, actor.id, it.id, it.version
         );
+        assertUpdated(changes, `项目「${cur.name}」`);
         const postings: Array<{ kind: ProjectPostingKind; action: 'adjust'; txId: string; amount: number; previousAmount: number }> = [];
         for (const kind of cur.postedKinds) {
           const rule = POSTING_RULES[kind];
@@ -392,10 +397,10 @@ export class ProjectService {
             'SELECT tx_id AS "txId" FROM project_posting WHERE project_id = ? AND kind = ? AND active = 1',
             it.id, kind
           ))!;
-          if (await this.txService.adjustAmountWithinTx(tx, link.txId, it[rule.amount], `${cur.name} · ${rule.label}，批量计算`)) count += 1;
+          if (await this.txService.adjustAmountWithinTx(tx, actor, link.txId, it[rule.amount], `${cur.name} · ${rule.label}，批量计算`)) count += 1;
           postings.push({ kind, action: 'adjust', txId: link.txId, amount: it[rule.amount], previousAmount: cur[rule.amount] });
         }
-        await writeAudit(tx, this.deviceId, 'project', it.id, 'batch_recalc', {
+        await writeAudit(tx, actor, 'project', it.id, 'batch_recalc', {
           before: {
             qxReceived: cur.qxReceived, qxSubcontractFee: cur.qxSubcontractFee, chenPei: cur.chenPei, qxProfit: cur.qxProfit
           },
@@ -416,23 +421,25 @@ export class ProjectService {
    * 任何一步失败整体回滚，项目与流水不会出现只改了一半。
    * 项目名称是 Excel 导入的匹配键，不能与其他未归档项目重名。
    */
-  async update(id: string, input: UpdateProjectInput): Promise<Project> {
+  async update(actor: Actor, id: string, input: UpdateProjectInput): Promise<Project> {
     // 整个「读取 → 校验 → 写入」都在同一个事务里，并先锁住这个项目行：
     // 同一个项目的并发修改（含入账 / 回退）按顺序执行，不会基于过期状态重复入账或互相覆盖。
     const revertedFiles = await this.db.transaction(async (tx) => {
       const locked = await tx.get('SELECT id FROM project WHERE id = ? AND archived = 0 FOR UPDATE', id);
       if (!locked) throw new AppError('项目不存在', 404, 'NOT_FOUND');
       await raceWindow(); // 测试用：拿到项目行锁（或没拿到锁时）之后、读取状态之前，放大并发窗口
-      return this.updateWithinTx(tx, id, input);
+      return this.updateWithinTx(tx, actor, id, input);
     });
     this.txService.deleteFiles(revertedFiles); // 事务提交后清理被删流水的附件文件
     return this.get(id);
   }
 
   /** update 的事务内部分：返回被回退（删除）的入账流水的附件文件名，供调用方在提交后清理磁盘文件 */
-  private async updateWithinTx(tx: Tx, id: string, input: UpdateProjectInput): Promise<string[]> {
+  private async updateWithinTx(tx: Tx, actor: Actor, id: string, input: UpdateProjectInput): Promise<string[]> {
     const current = await this.get(id, tx);
+    // 先查存档只读、再比对 version：改存档批次里的数据，「已存档」比「版本过期」更有用（存档本身会让版本无关紧要）
     await assertProjectWritable(tx, id); // 项目所在批次已存档则只读
+    assertVersion(current.version, input.version, '项目');
     const name = input.name.trim();
     if (!name) throw new AppError('项目名称不能为空', 400, 'VALIDATION');
     const clash = await tx.get('SELECT 1 AS x FROM project WHERE name = ? AND archived = 0 AND id <> ?', name, id);
@@ -538,24 +545,25 @@ export class ProjectService {
 
     const revertedFiles: string[] = [];
     try {
-      await tx.transaction((sp) =>
+      const { changes } = await tx.transaction((sp) =>
         sp.run(
           `UPDATE project SET area=?, region=?, name=?, contract_price=?, qx_received=?, qx_subcontract_fee=?,
-                  chen_pei=?, qx_profit=?, sh_paid=?, paid_subcontractor=?, paid_chen_pei=?, note=?, updated_at=?, version=version+1 WHERE id=?`,
+                  chen_pei=?, qx_profit=?, sh_paid=?, paid_subcontractor=?, paid_chen_pei=?, note=?, updated_at=?, version=version+1, device_id=? WHERE id=? AND version=?`,
           input.area ?? current.area, input.region.trim(), name,
           input.contractPrice, input.qxReceived, input.qxSubcontractFee, input.chenPei, input.qxProfit,
           (input.shPaid ?? current.shPaid) ? 1 : 0,
           input.paidSubcontractor ? 1 : 0, input.paidChenPei ? 1 : 0,
-          input.note === undefined ? current.note : input.note.trim(), nowIso(), id
+          input.note === undefined ? current.note : input.note.trim(), nowIso(), actor.id, id, input.version
         )
       );
+      assertUpdated(changes, '项目');
     } catch (e) {
       // 并发改成同一个名称：由部分唯一索引兜底
       if (isUniqueViolation(e)) throw new AppError(`项目名称「${name}」已存在，请换一个名称`, 409, 'DUPLICATE_NAME');
       throw e;
     }
     if (moveTo) {
-      await tx.run('UPDATE project SET contract_id = ?, contract_no = ?, batch_no = ?, updated_at = ? WHERE id = ?', moveTo.id, moveTo.contractNo, moveTo.batchNo, nowIso(), id);
+      await tx.run('UPDATE project SET contract_id = ?, contract_no = ?, batch_no = ?, updated_at = ?, version = version + 1 WHERE id = ?', moveTo.id, moveTo.contractNo, moveTo.batchNo, nowIso(), id);
     }
 
     const now = nowIso();
@@ -575,7 +583,7 @@ export class ProjectService {
     for (const kind of toAdjust) {
       const rule = POSTING_RULES[kind];
       const link = (await tx.get<{ txId: string }>('SELECT tx_id AS "txId" FROM project_posting WHERE project_id = ? AND kind = ? AND active = 1', id, kind))!;
-      await this.txService.adjustAmountWithinTx(tx, link.txId, input[rule.amount], `${name} · ${rule.label}，在项目中修改金额`);
+      await this.txService.adjustAmountWithinTx(tx, actor, link.txId, input[rule.amount], `${name} · ${rule.label}，在项目中修改金额`);
       postings.push({ kind, action: 'adjust', txId: link.txId, amount: input[rule.amount], previousAmount: current[rule.amount] });
     }
 
@@ -584,7 +592,7 @@ export class ProjectService {
       // 删除入账流水（物理删除，连带 project_posting 关联一并删除；回退记录保留在本次项目审计的 postings 里）
       const posted = await this.txService.get(link.txId, tx);
       const amount = Math.abs(posted.lines.reduce((s, l) => s + l.amount, 0));
-      revertedFiles.push(...(await this.txService.removeWithinTx(tx, link.txId)));
+      revertedFiles.push(...(await this.txService.removeWithinTx(tx, actor, link.txId)));
       postings.push({ kind, action: 'revert', txId: link.txId, amount });
     }
 
@@ -598,7 +606,7 @@ export class ProjectService {
       const choice = choiceOf(kind);
       const counterpartyId = await this.postingCounterpartyId(tx, kind, choice.counterpartyId); // 企信收到钱 / 陈沛固定，支付下家由用户选
       // insertWithinTx 复用外层事务连接（原来的嵌套事务不再需要）
-      const txId = await this.txService.insertWithinTx(tx, {
+      const txId = await this.txService.insertWithinTx(tx, actor, {
         occurredOn: choice.date,
         type: rule.txType,
         amount,
@@ -619,7 +627,7 @@ export class ProjectService {
       postings.push({ kind, action: 'post', txId, amount, date: choice.date, accountId: choice.accountId });
     }
 
-    await writeAudit(tx, this.deviceId, 'project', id, 'update', {
+    await writeAudit(tx, actor, 'project', id, 'update', {
       before: current,
       after: { ...input, name, ...(moveTo ? { contractNo: moveTo.contractNo, batchNo: moveTo.batchNo } : {}) },
       postings
@@ -631,11 +639,12 @@ export class ProjectService {
    * 「删除」项目：按规则不物理删除，只归档（列表与详情不再可见，名称可被新项目复用）。
    * 已入账（有对应有效流水）的项目不能删除：否则流水会失去来源。需先把对应字段切回「否」回退入账。
    */
-  async archive(id: string): Promise<Project> {
+  async archive(actor: Actor, id: string, expectedVersion: number): Promise<Project> {
     const current = await this.get(id);
     await this.db.transaction(async (tx) => {
       await tx.get('SELECT id FROM project WHERE id = ? FOR UPDATE', id);
       await assertProjectWritable(tx, id);
+      assertVersion(current.version, expectedVersion, '项目'); // 存档只读优先于版本比对；真正防覆盖的是下面带 version 条件的 UPDATE
       // 锁住项目后重新读取入账状态：避免与并发的入账交错
       const posted = await this.postedKindsOf([id], tx);
       const kinds = posted.get(id) ?? [];
@@ -643,8 +652,12 @@ export class ProjectService {
         const labels = kinds.map((k) => POSTING_RULES[k].label).join('、');
         throw new AppError(`项目已入账（${labels}），不能直接删除。请先将这些字段切换为「否」回退入账后再删除`, 409, 'PROJECT_HAS_POSTINGS');
       }
-      await tx.run('UPDATE project SET archived = 1, updated_at = ?, version = version + 1 WHERE id = ?', nowIso(), id);
-      await writeAudit(tx, this.deviceId, 'project', id, 'archive', { name: current.name, contractNo: current.contractNo });
+      const { changes } = await tx.run(
+        'UPDATE project SET archived = 1, updated_at = ?, version = version + 1, device_id = ? WHERE id = ? AND version = ?',
+        nowIso(), actor.id, id, expectedVersion
+      );
+      assertUpdated(changes, '项目');
+      await writeAudit(tx, actor, 'project', id, 'archive', { name: current.name, contractNo: current.contractNo });
     });
     return current; // 返回被归档的项目（与其他接口一致，始终返回 JSON）
   }
@@ -939,7 +952,7 @@ export class ProjectService {
    * 并发：先做一次事务外的快速校验（尽早失败）；真正写库前，在事务内用咨询锁串行化所有项目导入，
    * 并基于事务内的最新数据重新解析校验一遍（存档批次、区域、合同等规则），避免「校验通过 → 别人同时改了数据 → 仍按旧判断写入」。
    */
-  async commit(buffer: Buffer, fileName: string): Promise<ProjectImportResult> {
+  async commit(actor: Actor, buffer: Buffer, fileName: string): Promise<ProjectImportResult> {
     // 1) 事务和锁之外：读取并解析 Excel（只耗 CPU，只做一次），再用当前库数据做一次快速校验——有错尽早失败，不占锁
     const sheet = await this.readSheet(buffer);
     const first = await this.validateAgainstDb(this.db, sheet);
@@ -979,9 +992,9 @@ export class ProjectService {
           id = newId();
           await tx.run(
             'INSERT INTO batch (id, area, batch_no, note, archived, created_at, updated_at, device_id) VALUES (?,?,?,?,0,?,?,?)',
-            id, area, no, no === UNBATCHED_NO ? '未分批' : '', now, now, this.deviceId
+            id, area, no, no === UNBATCHED_NO ? '未分批' : '', now, now, actor.id
           );
-          await writeAudit(tx, this.deviceId, 'batch', id, 'import_create', { fileName, area, batchNo: no });
+          await writeAudit(tx, actor, 'batch', id, 'import_create', { fileName, area, batchNo: no });
         }
         batchIds.set(key, id);
         return id;
@@ -1005,9 +1018,9 @@ export class ProjectService {
           const id = newId();
           await tx.run(
             'INSERT INTO contract (id, contract_no, batch_id, archived, created_at, updated_at, device_id) VALUES (?,?,?,0,?,?,?)',
-            id, contractNo, await batchIdOf(area, excelBatchNo), now, now, this.deviceId
+            id, contractNo, await batchIdOf(area, excelBatchNo), now, now, actor.id
           );
-          await writeAudit(tx, this.deviceId, 'contract', id, 'import_create', {
+          await writeAudit(tx, actor, 'contract', id, 'import_create', {
             fileName, contractNo, area, batchNo: excelBatchNo ?? UNBATCHED_NO
           });
           found = { id, batchNo: excelBatchNo ?? UNBATCHED_NO };
@@ -1045,11 +1058,11 @@ export class ProjectService {
           const batchNo = r.contractNo === null ? cur.batch_no : projectBatchNo(contract);
           await tx.run(
             `UPDATE project SET contract_id=?, contract_no=?, batch_no=?, area=?, region=?, contract_price=?, qx_received=?, qx_subcontract_fee=?, chen_pei=?,
-                    qx_profit=?, sh_paid=?, paid_subcontractor=?, paid_chen_pei=?, note=?, updated_at=?, version=version+1 WHERE id=?`,
+                    qx_profit=?, sh_paid=?, paid_subcontractor=?, paid_chen_pei=?, note=?, updated_at=?, version=version+1, device_id=? WHERE id=?`,
             contractId, contractNo, batchNo, pick(r.area, cur.area), pick(r.region, cur.region), ...money, ...flags,
-            pick(r.note, cur.note), now, hit.id
+            pick(r.note, cur.note), now, actor.id, hit.id
           );
-          await writeAudit(tx, this.deviceId, 'project', hit.id, 'import_update', {
+          await writeAudit(tx, actor, 'project', hit.id, 'import_update', {
             fileName, name: r.name, contractNo, keptPostedKinds: hit.posted
           });
           updated += 1;
@@ -1067,9 +1080,9 @@ export class ProjectService {
                                   sh_paid,paid_subcontractor,paid_chen_pei,note,archived,created_at,updated_at,device_id)
              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)`,
             id, contractId, contractNo, projectBatchNo(contract), r.area ?? DEFAULT_PROJECT_AREA, r.region ?? '', r.name, ...money, ...flags,
-            r.note ?? '', now, now, this.deviceId
+            r.note ?? '', now, now, actor.id
           );
-          await writeAudit(tx, this.deviceId, 'project', id, 'import_create', { fileName, name: r.name, contractNo });
+          await writeAudit(tx, actor, 'project', id, 'import_create', { fileName, name: r.name, contractNo });
           created += 1;
         }
       }

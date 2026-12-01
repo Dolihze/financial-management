@@ -1,7 +1,8 @@
 import { batchTitleOf, type Contract, type ContractDetail, type CreateContractInput, type ProjectArea, type UpdateContractInput } from '@fm/shared';
+import type { Actor } from '../auth/actor';
 import { isUniqueViolation, type Db, type Queryable } from '../db/database';
 import { raceWindow } from '../testing/hooks';
-import { AppError, newId, nowIso } from '../utils';
+import { AppError, assertUpdated, assertVersion, newId, nowIso } from '../utils';
 import { writeAudit } from './audit';
 import { UNBATCHED_NO } from './batchService';
 import { assertBatchWritable } from './sealGuard';
@@ -16,9 +17,10 @@ interface ContractRow {
   note: string;
   created_at: string;
   updated_at: string;
+  version: number;
 }
 
-const CONTRACT_SELECT = `SELECT c.id, c.contract_no, c.batch_id, b.area, b.batch_no, c.note, c.created_at, c.updated_at
+const CONTRACT_SELECT = `SELECT c.id, c.contract_no, c.batch_id, b.area, b.batch_no, c.note, c.created_at, c.updated_at, c.version
   FROM contract c JOIN batch b ON b.id = c.batch_id`;
 
 /**
@@ -35,10 +37,7 @@ const CONTRACT_SELECT = `SELECT c.id, c.contract_no, c.batch_id, b.area, b.batch
  * 避免「检查通过 → 别人同时存档 → 仍然写入」的竞态；项目被同时归入两个合同由事务内的行锁 + 重新校验兜底。
  */
 export class ContractService {
-  constructor(
-    private readonly db: Db,
-    private readonly deviceId: string
-  ) {}
+  constructor(private readonly db: Db) {}
 
 
   private async summaryOf(row: ContractRow, db: Queryable = this.db): Promise<Contract> {
@@ -67,7 +66,8 @@ export class ContractService {
       regions,
       note: row.note,
       createdAt: row.created_at,
-      updatedAt: row.updated_at
+      updatedAt: row.updated_at,
+      version: row.version
     };
   }
 
@@ -176,7 +176,7 @@ export class ContractService {
   }
 
   /** 新增合同：归属某个批次，挑选未结算项目并设置各自的合同价；归入合同不入账，整个过程一个事务 */
-  async create(input: CreateContractInput): Promise<ContractDetail> {
+  async create(actor: Actor, input: CreateContractInput): Promise<ContractDetail> {
     const contractNo = input.contractNo.trim();
     if (!contractNo) throw new AppError('合同编号不能为空', 400, 'VALIDATION');
     if (input.projects.length === 0) throw new AppError('请至少选择一个未结算项目加入合同', 400, 'VALIDATION');
@@ -197,7 +197,7 @@ export class ContractService {
         await tx.transaction((sp) =>
           sp.run(
             'INSERT INTO contract (id, contract_no, batch_id, note, archived, created_at, updated_at, device_id) VALUES (?,?,?,?,0,?,?,?)',
-            id, contractNo, batch.id, (input.note ?? '').trim(), now, now, this.deviceId
+            id, contractNo, batch.id, (input.note ?? '').trim(), now, now, actor.id
           )
         );
       } catch (e) {
@@ -209,12 +209,12 @@ export class ContractService {
       for (const p of input.projects) {
         // 守卫 contract_id IS NULL：纵深防御——即使上面的行锁被绕过，数据库也只允许「尚未归入合同」的项目被归入
         const { changes } = await tx.run(
-          'UPDATE project SET contract_id = ?, contract_no = ?, batch_no = ?, contract_price = ?, updated_at = ?, version = version + 1 WHERE id = ? AND contract_id IS NULL AND archived = 0',
-          id, contractNo, pb, p.contractPrice, now, p.projectId
+          'UPDATE project SET contract_id = ?, contract_no = ?, batch_no = ?, contract_price = ?, updated_at = ?, version = version + 1, device_id = ? WHERE id = ? AND contract_id IS NULL AND archived = 0',
+          id, contractNo, pb, p.contractPrice, now, actor.id, p.projectId
         );
         if (changes === 0) throw new AppError('项目已归入其他合同或已被删除，请刷新后重试', 409, 'PROJECT_ALREADY_IN_CONTRACT');
       }
-      await writeAudit(tx, this.deviceId, 'contract', id, 'create', {
+      await writeAudit(tx, actor, 'contract', id, 'create', {
         contractNo, batchId: batch.id, batchNo: batch.batchNo, note: (input.note ?? '').trim(), projects: input.projects
       });
     });
@@ -228,7 +228,7 @@ export class ContractService {
    * - 指定了不同的 batchId：合同连同其下项目一起移到该批次。
    * - 不在这里移除项目。整个过程一个事务，任一校验失败都不落库。
    */
-  async update(id: string, input: UpdateContractInput): Promise<ContractDetail> {
+  async update(actor: Actor, id: string, input: UpdateContractInput): Promise<ContractDetail> {
     const current = await this.get(id);
     const contractNo = input.contractNo.trim();
     if (!contractNo) throw new AppError('合同编号不能为空', 400, 'VALIDATION');
@@ -242,7 +242,7 @@ export class ContractService {
     // 合同原来所在的批次、要移去的目标批次都不能是存档批次
     await assertBatchWritable(this.db, current.batchId);
     await assertBatchWritable(this.db, batch.id);
-
+    assertVersion(current.version, input.version, '合同'); // 存档只读优先于版本比对
     const members = new Set(current.projects.map((p) => p.id));
     const existing = input.projects.filter((p) => members.has(p.projectId));
     const added = input.projects.filter((p) => !members.has(p.projectId));
@@ -255,6 +255,9 @@ export class ContractService {
     await this.db.transaction(async (tx) => {
       // 锁住涉及的批次（按 id 排序，避免与别的事务死锁）后再重新检查存档状态
       for (const batchId of [...new Set([current.batchId, batch.id])].sort()) await this.lockWritableBatch(tx, batchId);
+      // 锁住合同行后在事务内重新核对 version：与并发的另一次编辑串行化
+      const locked = await tx.get<{ version: number }>('SELECT version FROM contract WHERE id = ? FOR UPDATE', id);
+      assertVersion(locked!.version, input.version, '合同');
       // 待加入的项目：先全部校验再写库
       await this.assertProjectsAttachable(tx, added);
       // 区域严格一致：新加入的项目、以及随合同一起移动的已有项目，都必须与目标批次同一区域
@@ -262,29 +265,32 @@ export class ContractService {
 
       try {
         await tx.transaction((sp) =>
-          sp.run('UPDATE contract SET contract_no = ?, batch_id = ?, note = ?, updated_at = ? WHERE id = ?', contractNo, batch.id, note, now, id)
-        );
+          sp.run(
+            'UPDATE contract SET contract_no = ?, batch_id = ?, note = ?, updated_at = ?, version = version + 1, device_id = ? WHERE id = ? AND version = ?',
+            contractNo, batch.id, note, now, actor.id, id, input.version
+          )
+        ).then(({ changes }) => assertUpdated(changes, '合同'));
       } catch (e) {
         if (isUniqueViolation(e)) throw new AppError(`合同编号「${contractNo}」已存在`, 409, 'DUPLICATE_CONTRACT_NO');
         throw e;
       }
       for (const p of added) {
         const { changes } = await tx.run(
-          'UPDATE project SET contract_id = ?, contract_price = ?, updated_at = ?, version = version + 1 WHERE id = ? AND contract_id IS NULL AND archived = 0',
-          id, p.contractPrice, now, p.projectId
+          'UPDATE project SET contract_id = ?, contract_price = ?, updated_at = ?, version = version + 1, device_id = ? WHERE id = ? AND contract_id IS NULL AND archived = 0',
+          id, p.contractPrice, now, actor.id, p.projectId
         );
         if (changes === 0) throw new AppError('项目已归入其他合同或已被删除，请刷新后重试', 409, 'PROJECT_ALREADY_IN_CONTRACT');
       }
 
       // 合同编号文本、批次号同步到其下全部项目（含刚加入的）
       await tx.run(
-        'UPDATE project SET contract_no = ?, batch_no = ?, updated_at = ? WHERE contract_id = ? AND archived = 0',
+        'UPDATE project SET contract_no = ?, batch_no = ?, updated_at = ?, version = version + 1 WHERE contract_id = ? AND archived = 0',
         contractNo, this.projectBatchNo(batch.batchNo), now, id
       );
       for (const p of existing) {
-        await tx.run('UPDATE project SET contract_price = ?, updated_at = ? WHERE id = ? AND contract_id = ?', p.contractPrice, now, p.projectId, id);
+        await tx.run('UPDATE project SET contract_price = ?, updated_at = ?, version = version + 1 WHERE id = ? AND contract_id = ?', p.contractPrice, now, p.projectId, id);
       }
-      await writeAudit(tx, this.deviceId, 'contract', id, 'update', {
+      await writeAudit(tx, actor, 'contract', id, 'update', {
         before: {
           contractNo: current.contractNo,
           batchId: current.batchId,
@@ -303,9 +309,10 @@ export class ContractService {
    * 有项目时拒绝（409），避免一次删除悄悄把一批项目踢出合同；要删请先到合同里把项目删除。
    * 判断与写库在同一事务里，避免检查后又有项目被加入。
    */
-  async archive(id: string): Promise<Contract> {
+  async archive(actor: Actor, id: string, expectedVersion: number): Promise<Contract> {
     const current = await this.get(id);
     await assertBatchWritable(this.db, current.batchId);
+    assertVersion(current.version, expectedVersion, '合同');
     const now = nowIso();
     await this.db.transaction(async (tx) => {
       await this.lockWritableBatch(tx, current.batchId);
@@ -314,8 +321,12 @@ export class ContractService {
       if (n > 0) {
         throw new AppError(`合同「${current.contractNo}」下还有 ${n} 个项目，不能删除。请先删除或处理其下的项目`, 409, 'CONTRACT_HAS_PROJECTS');
       }
-      await tx.run('UPDATE contract SET archived = 1, updated_at = ? WHERE id = ?', now, id);
-      await writeAudit(tx, this.deviceId, 'contract', id, 'archive', { contractNo: current.contractNo, batchNo: current.batchNo });
+      const { changes } = await tx.run(
+        'UPDATE contract SET archived = 1, updated_at = ?, version = version + 1, device_id = ? WHERE id = ? AND version = ?',
+        now, actor.id, id, expectedVersion
+      );
+      assertUpdated(changes, '合同');
+      await writeAudit(tx, actor, 'contract', id, 'archive', { contractNo: current.contractNo, batchNo: current.batchNo });
     });
     return current;
   }

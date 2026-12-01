@@ -3017,11 +3017,16 @@ describe('区域管理（地市字典）', () => {
     const p2 = await mkProject('安徽铁通', '兰州', '安徽项目');
 
     expect((await list('甘肃电信')).find((r) => r.id === lz.id)!.usageCount).toBe(1);
+    const v1 = ((await get(`/api/projects/${p1.id}`)) as { version: number }).version;
+    const v2 = ((await get(`/api/projects/${p2.id}`)) as { version: number }).version;
     const res = await patchJson(`/api/regions/${lz.id}`, { name: '兰州市' });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ name: '兰州市', updatedProjects: 1 });
     expect(((await get(`/api/projects/${p1.id}`)) as { region: string }).region).toBe('兰州市');
     expect(((await get(`/api/projects/${p2.id}`)) as { region: string }).region).toBe('兰州'); // 另一区域不受影响
+    // 乐观锁：改名同步改了项目的地市文本，必须递增项目 version；否则重命名前打开编辑弹窗的人保存时会静默覆盖新地市名
+    expect(((await get(`/api/projects/${p1.id}`)) as { version: number }).version).toBe(v1 + 1);
+    expect(((await get(`/api/projects/${p2.id}`)) as { version: number }).version).toBe(v2); // 另一区域的项目没被改动
 
     expect((await patchJson(`/api/regions/${lz.id}`, { name: '天水' })).statusCode).toBe(409);
     expect((await patchJson(`/api/regions/${lz.id}`, { name: ' ' })).statusCode).toBe(400);

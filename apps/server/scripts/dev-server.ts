@@ -9,7 +9,7 @@
  */
 import { spawn } from 'node:child_process';
 import { createConnection } from 'node:net';
-import { DEMO_DB_NAME, DEV_DB_NAME, DEV_PG_PORT, devDatabaseUrl, devPgDataDir } from '../src/config';
+import { DEMO_DB_NAME, DEV_DB_NAME, DEV_JWT_SECRET, DEV_PG_PORT, devDatabaseUrl, devPgDataDir } from '../src/config';
 import { startEmbeddedPg, type EmbeddedPg } from '../src/db/embedded';
 
 /** 端口上是否已有服务在监听 */
@@ -44,7 +44,15 @@ async function main() {
   const child = spawn(isWin ? 'npx.cmd' : 'npx', ['tsx', 'watch', 'src/main.ts'], {
     stdio: 'inherit',
     shell: isWin,
-    env: { ...process.env, DATABASE_URL: databaseUrl }
+    env: {
+      ...process.env,
+      DATABASE_URL: databaseUrl,
+      // 开发环境：没有自备密钥时用固定的开发密钥；首个管理员账号（仅用户表为空时创建一次）。
+      // 只在这个开发启动器里注入，生产环境必须自行配置 FM_JWT_SECRET / FM_BOOTSTRAP_ADMIN_*，后端缺密钥会拒绝启动。
+      FM_JWT_SECRET: process.env.FM_JWT_SECRET ?? DEV_JWT_SECRET,
+      FM_BOOTSTRAP_ADMIN_USER: process.env.FM_BOOTSTRAP_ADMIN_USER ?? 'admin',
+      FM_BOOTSTRAP_ADMIN_PASSWORD: process.env.FM_BOOTSTRAP_ADMIN_PASSWORD ?? 'Admin12345'
+    }
   });
 
   let stopping = false;

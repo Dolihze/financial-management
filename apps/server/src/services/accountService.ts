@@ -1,7 +1,8 @@
 import type { Account, AccountType, ActiveAccountType } from '@fm/shared';
+import type { Actor } from '../auth/actor';
 import type { Db, Queryable } from '../db/database';
 import { raceWindow } from '../testing/hooks';
-import { AppError, newId, nowIso } from '../utils';
+import { AppError, assertUpdated, assertVersion, newId, nowIso } from '../utils';
 import { writeAudit } from './audit';
 
 interface AccountRow {
@@ -20,6 +21,7 @@ interface AccountRow {
   archived: number;
   created_at: string;
   updated_at: string;
+  version: number;
 }
 
 /**
@@ -56,7 +58,8 @@ const toAccount = (r: AccountRow): Account => ({
   note: r.note,
   archived: r.archived === 1,
   createdAt: r.created_at,
-  updatedAt: r.updated_at
+  updatedAt: r.updated_at,
+  version: r.version
 });
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -83,10 +86,7 @@ export interface CreateAccountInput {
 }
 
 export class AccountService {
-  constructor(
-    private readonly db: Db,
-    private readonly deviceId: string
-  ) {}
+  constructor(private readonly db: Db) {}
 
   async list(includeArchived = false): Promise<Account[]> {
     const where = includeArchived ? '' : 'WHERE a.archived = 0';
@@ -100,7 +100,7 @@ export class AccountService {
     return toAccount(row);
   }
 
-  async create(input: CreateAccountInput): Promise<Account> {
+  async create(actor: Actor, input: CreateAccountInput): Promise<Account> {
     const dup = await this.db.get('SELECT 1 AS x FROM account WHERE name = ? AND archived = 0', input.name);
     if (dup) throw new AppError(`账户名称已存在: ${input.name}`, 409, 'DUPLICATE');
     const id = newId();
@@ -118,9 +118,9 @@ export class AccountService {
         `INSERT INTO account (id,name,type,currency,opening_balance,opened_on,bank_name,account_no,note,archived,created_at,updated_at,device_id)
          VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?)`,
         id, input.name, input.type, input.currency ?? 'CNY', input.openingBalance ?? 0, openedOn,
-        bankName, accountNo, input.note ?? '', now, now, this.deviceId
+        bankName, accountNo, input.note ?? '', now, now, actor.id
       );
-      await writeAudit(tx, this.deviceId, 'account', id, 'create', { ...input, openedOn, bankName, accountNo });
+      await writeAudit(tx, actor, 'account', id, 'create', { ...input, openedOn, bankName, accountNo });
     });
     return this.get(id);
   }
@@ -130,10 +130,13 @@ export class AccountService {
    * 事后改会让历史余额口径漂移（路由层已拒绝带这两个字段的请求）。
    */
   async update(
+    actor: Actor,
     id: string,
-    patch: Partial<Pick<CreateAccountInput, 'name' | 'note' | 'type' | 'bankName' | 'accountNo'>>
+    patch: Partial<Pick<CreateAccountInput, 'name' | 'note' | 'type' | 'bankName' | 'accountNo'>>,
+    expectedVersion: number
   ): Promise<Account> {
     const current = await this.get(id);
+    assertVersion(current.version, expectedVersion, '账户');
     if (current.archived) throw new AppError('账户已归档，不能修改', 409, 'ARCHIVED');
     const name = patch.name ?? current.name;
     const type = patch.type ?? current.type;
@@ -149,11 +152,14 @@ export class AccountService {
       throw new AppError('银行账户必须填写开户银行和银行卡号', 400, 'VALIDATION');
     }
     await this.db.transaction(async (tx) => {
-      await tx.run(
-        'UPDATE account SET name = ?, type = ?, bank_name = ?, account_no = ?, note = ?, updated_at = ? WHERE id = ?',
-        name, type, bankName, accountNo, patch.note ?? current.note, nowIso(), id
+      // 带 version 条件的更新：并发修改时后到者影响 0 行 -> 409 VERSION_CONFLICT
+      const { changes } = await tx.run(
+        `UPDATE account SET name = ?, type = ?, bank_name = ?, account_no = ?, note = ?, updated_at = ?, version = version + 1, device_id = ?
+         WHERE id = ? AND version = ?`,
+        name, type, bankName, accountNo, patch.note ?? current.note, nowIso(), actor.id, id, expectedVersion
       );
-      await writeAudit(tx, this.deviceId, 'account', id, 'update', {
+      assertUpdated(changes, '账户');
+      await writeAudit(tx, actor, 'account', id, 'update', {
         ...patch,
         before: {
           name: current.name,
@@ -168,17 +174,22 @@ export class AccountService {
   }
 
   /** 账户不物理删除，只归档；余额不为 0 时禁止归档，避免钱"消失" */
-  async archive(id: string): Promise<Account> {
+  async archive(actor: Actor, id: string, expectedVersion: number): Promise<Account> {
     await this.get(id); // 不存在 -> 404
     await this.db.transaction(async (tx) => {
       // 先锁住账户行（与记账时对账户的 FOR SHARE 互斥），再在同一事务里读余额并归档：
       // 否则「读到余额为 0 → 别人同时记了一笔 → 仍然归档」会得到一个已归档却有余额的账户。
       await tx.get('SELECT id FROM account WHERE id = ? FOR UPDATE', id);
       const acc = await this.get(id, tx);
+      assertVersion(acc.version, expectedVersion, '账户');
       if (acc.balance !== 0) throw new AppError('账户余额不为 0，不能归档', 409, 'BALANCE_NOT_ZERO');
       await raceWindow(); // 测试用：余额已检查、尚未归档
-      await tx.run('UPDATE account SET archived = 1, updated_at = ? WHERE id = ?', nowIso(), id);
-      await writeAudit(tx, this.deviceId, 'account', id, 'archive');
+      const { changes } = await tx.run(
+        'UPDATE account SET archived = 1, updated_at = ?, version = version + 1, device_id = ? WHERE id = ? AND version = ?',
+        nowIso(), actor.id, id, expectedVersion
+      );
+      assertUpdated(changes, '账户');
+      await writeAudit(tx, actor, 'account', id, 'archive');
     });
     return this.get(id);
   }

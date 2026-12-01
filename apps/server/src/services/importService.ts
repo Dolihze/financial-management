@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import ExcelJS from 'exceljs';
 import { toCents, type CreateTransactionInput, type ImportBatch, type ImportPreviewResult, type ImportRowError } from '@fm/shared';
+import type { Actor } from '../auth/actor';
 import { isUniqueViolation, type Db, type Queryable, type Tx } from '../db/database';
 import { raceWindow } from '../testing/hooks';
 import { AppError, newId, nowIso } from '../utils';
@@ -59,12 +60,11 @@ export class ImportService {
 
   constructor(
     private readonly db: Db,
-    private readonly deviceId: string,
     attachmentsDir?: string
   ) {
-    this.txService = new TransactionService(db, deviceId, attachmentsDir);
-    this.categories = new CategoryService(db, deviceId);
-    this.counterparties = new CounterpartyService(db, deviceId);
+    this.txService = new TransactionService(db, attachmentsDir);
+    this.categories = new CategoryService(db);
+    this.counterparties = new CounterpartyService(db);
   }
 
   /** 生成导入模板 */
@@ -167,7 +167,7 @@ export class ImportService {
   }
 
   /** 确认导入：整批在一个事务内，要么全成功要么全回滚。有错误行时拒绝导入。 */
-  async commit(buffer: Buffer, fileName: string, opts: { skipDuplicates?: boolean } = {}): Promise<ImportBatch> {
+  async commit(actor: Actor, buffer: Buffer, fileName: string, opts: { skipDuplicates?: boolean } = {}): Promise<ImportBatch> {
     const { rows, errors, total } = await this.parse(buffer);
     if (errors.length > 0) throw new AppError(`存在 ${errors.length} 行错误，请修正后重新导入`, 422, 'IMPORT_INVALID');
 
@@ -197,19 +197,19 @@ export class ImportService {
         if (r.counterpartyName) {
           counterpartyId = cpIds.get(r.counterpartyName) ?? null;
           if (!counterpartyId) {
-            counterpartyId = await this.findOrCreateCounterparty(tx, r.counterpartyName);
+            counterpartyId = await this.findOrCreateCounterparty(tx, actor, r.counterpartyName);
             cpIds.set(r.counterpartyName, counterpartyId);
           }
         }
-        await this.txService.insertWithinTx(tx, { ...r.input, counterpartyId }, { importBatchId: batchId, fingerprint: r.fingerprint });
+        await this.txService.insertWithinTx(tx, actor, { ...r.input, counterpartyId }, { importBatchId: batchId, fingerprint: r.fingerprint });
       }
-      await writeAudit(tx, this.deviceId, 'import_batch', batchId, 'commit', { fileName, imported: toInsert.length });
+      await writeAudit(tx, actor, 'import_batch', batchId, 'commit', { fileName, imported: toInsert.length });
     });
     return this.getBatch(batchId);
   }
 
   /** 在导入事务内按名称取往来单位，没有就创建（与导入同一事务：整批回滚时新建的单位也一起回滚） */
-  private async findOrCreateCounterparty(tx: Tx, name: string): Promise<string> {
+  private async findOrCreateCounterparty(tx: Tx, actor: Actor, name: string): Promise<string> {
     const find = () => tx.get<{ id: string }>('SELECT id FROM counterparty WHERE name = ? AND archived = 0', name);
     const hit = await find();
     if (hit) return hit.id;
@@ -226,12 +226,12 @@ export class ImportService {
       // 冲突但查不到可用记录：名称被一个已删除（归档）的往来单位占用，与 CounterpartyService 的规则一致，返回 409
       throw new AppError(`往来单位「${name}」已被删除，名称不可复用，请换一个名称`, 409, 'DUPLICATE');
     }
-    await writeAudit(tx, this.deviceId, 'counterparty', id, 'create', { name });
+    await writeAudit(tx, actor, 'counterparty', id, 'create', { name });
     return id;
   }
 
   /** 撤销整批导入：批内所有交易删除（物理删除，逐笔写审计），导入批次记录保留并标记为已撤销 */
-  async revert(batchId: string): Promise<ImportBatch> {
+  async revert(actor: Actor, batchId: string): Promise<ImportBatch> {
     const batch = await this.getBatch(batchId);
     if (batch.status === 'reverted') throw new AppError('该批次已撤销', 409, 'ALREADY_REVERTED');
     const files = await this.db.transaction(async (tx) => {
@@ -241,9 +241,9 @@ export class ImportService {
       await raceWindow(); // 测试用：检查已通过、尚未写入
       const collected: string[] = [];
       const ids = await tx.all<{ id: string }>('SELECT id FROM tx WHERE import_batch_id = ?', batchId);
-      for (const { id } of ids) collected.push(...(await this.txService.removeWithinTx(tx, id)));
+      for (const { id } of ids) collected.push(...(await this.txService.removeWithinTx(tx, actor, id)));
       await tx.run("UPDATE import_batch SET status='reverted' WHERE id=?", batchId);
-      await writeAudit(tx, this.deviceId, 'import_batch', batchId, 'revert', { deleted: ids.length });
+      await writeAudit(tx, actor, 'import_batch', batchId, 'revert', { deleted: ids.length });
       return collected;
     });
     this.txService.deleteFiles(files);

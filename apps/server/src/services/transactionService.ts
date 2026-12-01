@@ -14,7 +14,7 @@ import {
   type TransactionSubType,
   type TransactionType
 } from '@fm/shared';
-import type { Db } from '../db/database';
+import type { Db, Queryable } from '../db/database';
 import { AppError, newId, nowIso } from '../utils';
 import { toAttachment } from './attachmentService';
 import { writeAudit } from './audit';
@@ -107,6 +107,13 @@ export function buildLines(input: CreateTransactionInput): Array<{ accountId: st
   return [{ accountId: input.accountId, amount: inflow ? input.amount : -input.amount }];
 }
 
+/**
+ * 流水服务。
+ *
+ * 约定：名字以 `WithinTx` 结尾的方法必须在调用方已开启的事务里执行，第一个参数就是那个事务连接（tx），
+ * 方法内的所有读写都通过它进行，这样多个服务的写入能在同一个数据库事务里一起提交或回滚。
+ * 其余方法自己开事务。
+ */
 export class TransactionService {
   constructor(
     private readonly db: Db,
@@ -116,19 +123,22 @@ export class TransactionService {
   ) {}
 
   /** 校验入参并展开分录；返回分录与往来单位名称快照（新增与编辑共用） */
-  private prepare(input: CreateTransactionInput): {
+  private async prepare(
+    db: Queryable,
+    input: CreateTransactionInput
+  ): Promise<{
     lines: Array<{ accountId: string; amount: number }>;
     counterpartyName: string;
     subType: TransactionSubType | null;
-  } {
+  }> {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(input.occurredOn)) throw new AppError('日期格式应为 YYYY-MM-DD');
 
     const subType = resolveSubType(input);
     const lines = buildLines(input);
 
-    const accountIds = lines.map((l) => l.accountId);
-    for (const aid of accountIds) {
-      const acc = this.db.prepare('SELECT archived FROM account WHERE id = ?').get(aid) as { archived: number } | undefined;
+    for (const aid of lines.map((l) => l.accountId)) {
+      // FOR SHARE：记账期间不允许这个账户被并发归档（归档要拿更新锁，会等本事务结束）
+      const acc = await db.get<{ archived: number }>('SELECT archived FROM account WHERE id = ? FOR SHARE', aid);
       if (!acc) throw new AppError(`账户不存在: ${aid}`, 404, 'NOT_FOUND');
       if (acc.archived === 1) throw new AppError('账户已归档，不能记账');
     }
@@ -136,61 +146,60 @@ export class TransactionService {
     // 往来单位：必须是存在且未删除的主数据；同时写入名称快照
     let counterpartyName = '';
     if (input.counterpartyId) {
-      const cp = this.db.prepare('SELECT name FROM counterparty WHERE id = ? AND archived = 0').get(input.counterpartyId) as
-        | { name: string }
-        | undefined;
+      const cp = await db.get<{ name: string }>('SELECT name FROM counterparty WHERE id = ? AND archived = 0 FOR SHARE', input.counterpartyId);
       if (!cp) throw new AppError('往来单位不存在或已删除', 404, 'NOT_FOUND');
       counterpartyName = cp.name;
     }
     return { lines, counterpartyName, subType };
   }
 
-  /** 在已有事务内插入一笔交易（导入批量调用复用） */
-  insertWithinTx(input: CreateTransactionInput, extra: { importBatchId?: string; fingerprint?: string } = {}): string {
-    const { lines, counterpartyName, subType } = this.prepare(input);
+  /** 在已有事务内插入一笔交易（导入、项目入账批量调用复用） */
+  async insertWithinTx(
+    tx: Queryable,
+    input: CreateTransactionInput,
+    extra: { importBatchId?: string; fingerprint?: string } = {}
+  ): Promise<string> {
+    const { lines, counterpartyName, subType } = await this.prepare(tx, input);
 
     const id = newId();
     const now = nowIso();
-    this.db
-      .prepare(
-        `INSERT INTO tx (id,occurred_on,type,sub_type,summary,category_id,counterparty_id,counterparty,note,status,import_batch_id,fingerprint,created_at,updated_at,version,device_id)
-         VALUES (?,?,?,?,?,?,?,?,?,'normal',?,?,?,?,1,?)`
-      )
-      .run(
-        id,
-        input.occurredOn,
-        input.type,
-        subType,
-        '', // summary 列保留（历史数据），新交易不再录入
-        input.categoryId ?? null,
-        input.counterpartyId ?? null,
-        counterpartyName,
-        input.note ?? '',
-        extra.importBatchId ?? null,
-        extra.fingerprint ?? null,
-        now,
-        now,
-        this.deviceId
-      );
-    const insertLine = this.db.prepare('INSERT INTO tx_line (id,tx_id,account_id,amount) VALUES (?,?,?,?)');
-    for (const l of lines) insertLine.run(newId(), id, l.accountId, l.amount);
-    writeAudit(this.db, this.deviceId, 'tx', id, 'create', input);
+    await tx.run(
+      `INSERT INTO tx (id,occurred_on,type,sub_type,summary,category_id,counterparty_id,counterparty,note,status,import_batch_id,fingerprint,created_at,updated_at,version,device_id)
+       VALUES (?,?,?,?,?,?,?,?,?,'normal',?,?,?,?,1,?)`,
+      id,
+      input.occurredOn,
+      input.type,
+      subType,
+      '', // summary 列保留（历史数据），新交易不再录入
+      input.categoryId ?? null,
+      input.counterpartyId ?? null,
+      counterpartyName,
+      input.note ?? '',
+      extra.importBatchId ?? null,
+      extra.fingerprint ?? null,
+      now,
+      now,
+      this.deviceId
+    );
+    for (const l of lines) {
+      await tx.run('INSERT INTO tx_line (id,tx_id,account_id,amount) VALUES (?,?,?,?)', newId(), id, l.accountId, l.amount);
+    }
+    await writeAudit(tx, this.deviceId, 'tx', id, 'create', input);
     return id;
   }
 
-  create(input: CreateTransactionInput): Transaction {
-    const id = this.db.transaction(() => this.insertWithinTx(input))();
+  async create(input: CreateTransactionInput): Promise<Transaction> {
+    const id = await this.db.transaction((tx) => this.insertWithinTx(tx, input));
     return this.get(id);
   }
 
-  get(id: string): Transaction {
-    const row = this.db
-      .prepare(
-        `SELECT t.*, c.name AS category_name FROM tx t LEFT JOIN category c ON c.id = t.category_id WHERE t.id = ?`
-      )
-      .get(id) as TxRow | undefined;
+  async get(id: string, db: Queryable = this.db): Promise<Transaction> {
+    const row = await db.get<TxRow>(
+      `SELECT t.*, c.name AS category_name FROM tx t LEFT JOIN category c ON c.id = t.category_id WHERE t.id = ?`,
+      id
+    );
     if (!row) throw new AppError('交易不存在', 404, 'NOT_FOUND');
-    return this.hydrate([row])[0]!;
+    return (await this.hydrate(db, [row]))[0]!;
   }
 
   /** 列表与统计共用的筛选条件 */
@@ -222,8 +231,9 @@ export class TransactionService {
       params.push(q.to);
     }
     if (q.keyword) {
-      where.push('(t.summary LIKE ? OR t.counterparty LIKE ? OR t.note LIKE ?)');
-      const like = `%${q.keyword}%`;
+      where.push(`(t.summary LIKE ? ESCAPE '\\' OR t.counterparty LIKE ? ESCAPE '\\' OR t.note LIKE ? ESCAPE '\\')`);
+      // 关键字里的 % _ \ 是字面字符，不当通配符
+      const like = `%${q.keyword.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
       params.push(like, like, like);
     }
     if (q.accountId) {
@@ -233,16 +243,15 @@ export class TransactionService {
     return { whereSql: where.length ? `WHERE ${where.join(' AND ')}` : '', params };
   }
 
-  list(q: TransactionQuery = {}): { items: Transaction[]; total: number } {
+  async list(q: TransactionQuery = {}): Promise<{ items: Transaction[]; total: number }> {
     const { whereSql, params } = this.buildFilter(q);
-    const total = (this.db.prepare(`SELECT COUNT(*) AS c FROM tx t ${whereSql}`).get(...params) as { c: number }).c;
-    const rows = this.db
-      .prepare(
-        `SELECT t.*, c.name AS category_name FROM tx t LEFT JOIN category c ON c.id = t.category_id
-         ${whereSql} ORDER BY t.occurred_on DESC, t.created_at DESC LIMIT ? OFFSET ?`
-      )
-      .all(...params, q.limit ?? 50, q.offset ?? 0) as TxRow[];
-    return { items: this.hydrate(rows), total };
+    const total = (await this.db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM tx t ${whereSql}`, ...params))!.c;
+    const rows = await this.db.all<TxRow>(
+      `SELECT t.*, c.name AS category_name FROM tx t LEFT JOIN category c ON c.id = t.category_id
+       ${whereSql} ORDER BY t.occurred_on DESC, t.created_at DESC, t.seq DESC LIMIT ? OFFSET ?`,
+      ...params, q.limit ?? 50, q.offset ?? 0
+    );
+    return { items: await this.hydrate(this.db, rows), total };
   }
 
   /**
@@ -252,20 +261,19 @@ export class TransactionService {
    * - loan（贷款）= 贷款 − 还贷 = Σ分录。
    * count 为命中的全部流水笔数（含借款/贷款）。
    */
-  summary(q: TransactionQuery = {}): { income: number; expense: number; borrow: number; loan: number; profit: number; count: number } {
+  async summary(q: TransactionQuery = {}): Promise<{ income: number; expense: number; borrow: number; loan: number; profit: number; count: number }> {
     const { whereSql, params } = this.buildFilter(q);
-    const row = this.db
-      .prepare(
-        `SELECT
-           COALESCE(SUM(CASE WHEN t.type = 'income'  THEN l.amount END), 0) AS income,
-           COALESCE(SUM(CASE WHEN t.type = 'expense' THEN -l.amount END), 0) AS expense,
-           COALESCE(SUM(CASE WHEN t.type = 'borrow'  THEN -l.amount END), 0) AS borrow,
-           COALESCE(SUM(CASE WHEN t.type = 'loan'    THEN l.amount END), 0) AS loan,
-           COUNT(DISTINCT t.id) AS count
-         FROM tx t JOIN tx_line l ON l.tx_id = t.id
-         ${whereSql}`
-      )
-      .get(...params) as { income: number; expense: number; borrow: number; loan: number; count: number };
+    const row = (await this.db.get<{ income: number; expense: number; borrow: number; loan: number; count: number }>(
+      `SELECT
+         COALESCE(SUM(CASE WHEN t.type = 'income'  THEN l.amount END), 0) AS income,
+         COALESCE(SUM(CASE WHEN t.type = 'expense' THEN -l.amount END), 0) AS expense,
+         COALESCE(SUM(CASE WHEN t.type = 'borrow'  THEN -l.amount END), 0) AS borrow,
+         COALESCE(SUM(CASE WHEN t.type = 'loan'    THEN l.amount END), 0) AS loan,
+         COUNT(DISTINCT t.id) AS count
+       FROM tx t JOIN tx_line l ON l.tx_id = t.id
+       ${whereSql}`,
+      ...params
+    ))!;
     return { ...row, profit: row.income - row.expense };
   }
 
@@ -273,31 +281,32 @@ export class TransactionService {
    * 编辑流水（全部字段）：校验规则与新增一致；分录整体重写（金额/账户/类型可变），余额由流水实时推导。
    * 审计里同时记录修改前后的内容。
    */
-  update(id: string, input: CreateTransactionInput): Transaction {
-    const before = this.get(id);
-    this.assertNotProjectPosting(id);
-    const { lines, counterpartyName, subType } = this.prepare(input);
-    this.db.transaction(() => {
-      this.db
-        .prepare(
-          `UPDATE tx SET occurred_on = ?, type = ?, sub_type = ?, category_id = ?, counterparty_id = ?, counterparty = ?, note = ?,
-                  updated_at = ?, version = version + 1 WHERE id = ?`
-        )
-        .run(
-          input.occurredOn,
-          input.type,
-          subType,
-          input.categoryId ?? null,
-          input.counterpartyId ?? null,
-          counterpartyName,
-          input.note ?? '',
-          nowIso(),
-          id
-        );
-      this.db.prepare('DELETE FROM tx_line WHERE tx_id = ?').run(id);
-      const insertLine = this.db.prepare('INSERT INTO tx_line (id,tx_id,account_id,amount) VALUES (?,?,?,?)');
-      for (const l of lines) insertLine.run(newId(), id, l.accountId, l.amount);
-      writeAudit(this.db, this.deviceId, 'tx', id, 'update', {
+  async update(id: string, input: CreateTransactionInput): Promise<Transaction> {
+    await this.db.transaction(async (tx) => {
+      // 锁住这笔流水后再读、再检查、再写：同一笔流水的并发编辑/删除按顺序执行，不会互相覆盖
+      const locked = await tx.get('SELECT id FROM tx WHERE id = ? FOR UPDATE', id);
+      if (!locked) throw new AppError('交易不存在', 404, 'NOT_FOUND');
+      const before = await this.get(id, tx);
+      await this.assertNotProjectPosting(tx, id);
+      const { lines, counterpartyName, subType } = await this.prepare(tx, input);
+      await tx.run(
+        `UPDATE tx SET occurred_on = ?, type = ?, sub_type = ?, category_id = ?, counterparty_id = ?, counterparty = ?, note = ?,
+                updated_at = ?, version = version + 1 WHERE id = ?`,
+        input.occurredOn,
+        input.type,
+        subType,
+        input.categoryId ?? null,
+        input.counterpartyId ?? null,
+        counterpartyName,
+        input.note ?? '',
+        nowIso(),
+        id
+      );
+      await tx.run('DELETE FROM tx_line WHERE tx_id = ?', id);
+      for (const l of lines) {
+        await tx.run('INSERT INTO tx_line (id,tx_id,account_id,amount) VALUES (?,?,?,?)', newId(), id, l.accountId, l.amount);
+      }
+      await writeAudit(tx, this.deviceId, 'tx', id, 'update', {
         before: {
           occurredOn: before.occurredOn,
           type: before.type,
@@ -309,7 +318,7 @@ export class TransactionService {
         },
         after: { ...input, subType }
       });
-    })();
+    });
     return this.get(id);
   }
 
@@ -320,21 +329,22 @@ export class TransactionService {
    * - 写 tx 审计（含修改前后的金额与原因）。
    * 金额没变时什么都不做并返回 false。
    */
-  adjustAmountWithinTx(id: string, newAmount: number, reason: string): boolean {
+  async adjustAmountWithinTx(tx: Queryable, id: string, newAmount: number, reason: string): Promise<boolean> {
     if (!Number.isInteger(newAmount) || newAmount <= 0) throw new AppError('金额必须为大于 0 的整数分');
-    const tx = this.get(id);
-    const line = tx.lines[0];
-    if (!line || tx.lines.length !== 1) throw new AppError('流水分录异常，无法调整金额', 409, 'TX_LINES_INVALID');
+    await tx.get('SELECT id FROM tx WHERE id = ? FOR UPDATE', id);
+    const cur = await this.get(id, tx);
+    const line = cur.lines[0];
+    if (!line || cur.lines.length !== 1) throw new AppError('流水分录异常，无法调整金额', 409, 'TX_LINES_INVALID');
     const oldAmount = Math.abs(line.amount);
     if (oldAmount === newAmount) return false;
     const signed = line.amount < 0 ? -newAmount : newAmount;
     const stamp = nowIso();
     const record = `[${stamp.slice(0, 16).replace('T', ' ')}] 金额由 ${centsText(oldAmount)} 调整为 ${centsText(newAmount)}（${reason}）`;
-    const note = tx.note ? `${tx.note}\n${record}` : record;
-    this.db.prepare('UPDATE tx_line SET amount = ? WHERE id = ?').run(signed, line.id);
-    this.db.prepare('UPDATE tx SET note = ?, updated_at = ?, version = version + 1 WHERE id = ?').run(note, stamp, id);
-    writeAudit(this.db, this.deviceId, 'tx', id, 'adjust_amount', {
-      before: { amount: oldAmount, note: tx.note },
+    const note = cur.note ? `${cur.note}\n${record}` : record;
+    await tx.run('UPDATE tx_line SET amount = ? WHERE id = ?', signed, line.id);
+    await tx.run('UPDATE tx SET note = ?, updated_at = ?, version = version + 1 WHERE id = ?', note, stamp, id);
+    await writeAudit(tx, this.deviceId, 'tx', id, 'adjust_amount', {
+      before: { amount: oldAmount, note: cur.note },
       after: { amount: newAmount, note },
       reason
     });
@@ -345,26 +355,25 @@ export class TransactionService {
    * 在调用方的事务内物理删除一笔流水：分录、附件记录、项目入账关联一并删除，写审计（审计保留删除前的内容）。
    * 返回被删除附件在磁盘上的文件名，由调用方在事务提交后清理磁盘文件。
    */
-  removeWithinTx(id: string): string[] {
-    const tx = this.get(id);
-    const files = (
-      this.db.prepare('SELECT stored_name FROM tx_attachment WHERE tx_id = ?').all(id) as Array<{ stored_name: string }>
-    ).map((r) => r.stored_name);
-    this.db.prepare('DELETE FROM project_posting WHERE tx_id = ?').run(id);
-    this.db.prepare('DELETE FROM tx_attachment WHERE tx_id = ?').run(id);
-    this.db.prepare('DELETE FROM tx_line WHERE tx_id = ?').run(id);
-    this.db.prepare('DELETE FROM tx WHERE id = ?').run(id);
-    writeAudit(this.db, this.deviceId, 'tx', id, 'delete', {
-      occurredOn: tx.occurredOn,
-      type: tx.type,
-      subType: tx.subType,
-      categoryId: tx.categoryId,
-      counterpartyId: tx.counterpartyId,
-      counterparty: tx.counterparty,
-      note: tx.note,
-      importBatchId: tx.importBatchId,
-      lines: tx.lines.map((l) => ({ accountId: l.accountId, amount: l.amount })),
-      attachments: tx.attachments.map((a) => ({ fileName: a.fileName, size: a.size }))
+  async removeWithinTx(tx: Queryable, id: string): Promise<string[]> {
+    await tx.get('SELECT id FROM tx WHERE id = ? FOR UPDATE', id);
+    const cur = await this.get(id, tx);
+    const files = (await tx.all<{ stored_name: string }>('SELECT stored_name FROM tx_attachment WHERE tx_id = ?', id)).map((r) => r.stored_name);
+    await tx.run('DELETE FROM project_posting WHERE tx_id = ?', id);
+    await tx.run('DELETE FROM tx_attachment WHERE tx_id = ?', id);
+    await tx.run('DELETE FROM tx_line WHERE tx_id = ?', id);
+    await tx.run('DELETE FROM tx WHERE id = ?', id);
+    await writeAudit(tx, this.deviceId, 'tx', id, 'delete', {
+      occurredOn: cur.occurredOn,
+      type: cur.type,
+      subType: cur.subType,
+      categoryId: cur.categoryId,
+      counterpartyId: cur.counterpartyId,
+      counterparty: cur.counterparty,
+      note: cur.note,
+      importBatchId: cur.importBatchId,
+      lines: cur.lines.map((l) => ({ accountId: l.accountId, amount: l.amount })),
+      attachments: cur.attachments.map((a) => ({ fileName: a.fileName, size: a.size }))
     });
     return files;
   }
@@ -374,8 +383,8 @@ export class TransactionService {
    * 否则项目的「是/否」标记与账上金额会不一致。需要在项目里把对应字段切回「否」来回退入账。
    * 只用于用户直接操作的入口；项目回退、导入撤销走 removeWithinTx，不受此限制。
    */
-  private assertNotProjectPosting(id: string): void {
-    const linked = this.db.prepare('SELECT 1 FROM project_posting WHERE tx_id = ? AND active = 1').get(id);
+  private async assertNotProjectPosting(db: Queryable, id: string): Promise<void> {
+    const linked = await db.get('SELECT 1 AS x FROM project_posting WHERE tx_id = ? AND active = 1', id);
     if (linked) {
       throw new AppError(
         '该流水由项目入账自动生成，不能单独编辑或删除。请在项目中把对应字段切换为「否」回退入账',
@@ -386,10 +395,13 @@ export class TransactionService {
   }
 
   /** 删除流水（物理删除）。磁盘上的附件文件在提交后清理（清理失败不影响删除结果）。 */
-  remove(id: string): void {
-    this.get(id); // 不存在时 404
-    this.assertNotProjectPosting(id);
-    const files = this.db.transaction(() => this.removeWithinTx(id))();
+  async remove(id: string): Promise<void> {
+    const files = await this.db.transaction(async (tx) => {
+      const locked = await tx.get('SELECT id FROM tx WHERE id = ? FOR UPDATE', id);
+      if (!locked) throw new AppError('交易不存在', 404, 'NOT_FOUND');
+      await this.assertNotProjectPosting(tx, id);
+      return this.removeWithinTx(tx, id);
+    });
     this.deleteFiles(files);
   }
 
@@ -405,34 +417,31 @@ export class TransactionService {
     }
   }
 
-  private hydrate(rows: TxRow[]): Transaction[] {
+  private async hydrate(db: Queryable, rows: TxRow[]): Promise<Transaction[]> {
     if (rows.length === 0) return [];
     const ids = rows.map((r) => r.id);
-    const placeholders = ids.map(() => '?').join(',');
-    const lineRows = this.db
-      .prepare(
-        `SELECT l.*, a.name AS account_name FROM tx_line l JOIN account a ON a.id = l.account_id
-         WHERE l.tx_id IN (${placeholders})`
-      )
-      .all(...ids) as LineRow[];
+    const lineRows = await db.all<LineRow>(
+      `SELECT l.*, a.name AS account_name FROM tx_line l JOIN account a ON a.id = l.account_id
+       WHERE l.tx_id = ANY(?)`,
+      ids
+    );
     const byTx = new Map<string, TransactionLine[]>();
     for (const l of lineRows) {
       const arr = byTx.get(l.tx_id) ?? [];
       arr.push({ id: l.id, accountId: l.account_id, accountName: l.account_name, amount: l.amount });
       byTx.set(l.tx_id, arr);
     }
-    const attachmentRows = this.db
-      .prepare(`SELECT * FROM tx_attachment WHERE tx_id IN (${placeholders}) AND deleted_at IS NULL ORDER BY created_at, rowid`)
-      .all(...ids) as Array<Parameters<typeof toAttachment>[0]>;
+    const attachmentRows = await db.all<Parameters<typeof toAttachment>[0]>(
+      'SELECT * FROM tx_attachment WHERE tx_id = ANY(?) AND deleted_at IS NULL ORDER BY created_at, seq',
+      ids
+    );
     const attachmentsByTx = new Map<string, TransactionAttachment[]>();
     for (const a of attachmentRows) {
       const arr = attachmentsByTx.get(a.tx_id) ?? [];
       arr.push(toAttachment(a));
       attachmentsByTx.set(a.tx_id, arr);
     }
-    const linkedRows = this.db
-      .prepare(`SELECT DISTINCT tx_id FROM project_posting WHERE active = 1 AND tx_id IN (${placeholders})`)
-      .all(...ids) as Array<{ tx_id: string }>;
+    const linkedRows = await db.all<{ tx_id: string }>('SELECT DISTINCT tx_id FROM project_posting WHERE active = 1 AND tx_id = ANY(?)', ids);
     const linked = new Set(linkedRows.map((r) => r.tx_id));
     return rows.map((r) => ({
       id: r.id,

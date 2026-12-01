@@ -1,8 +1,6 @@
 /**
- * HTTP 客户端。后端地址集中在此处管理：
- * - 本地模式：启动时由 App.vue 调用 setBaseUrl(await resolveBackendBase())，
- *   开发版为固定端口，发布版为 Tauri 随机选取的端口（见 ./backend.ts）
- * - 联网模式（后期）：把 baseUrl 指向云端服务即可
+ * HTTP 客户端。服务器地址集中在此处管理：启动时由 App.vue 调用 setBaseUrl(...)（解析规则见 ./serverUrl.ts）。
+ * baseUrl 为空串表示「同源」（Web 版部署在同域反向代理后面，/api 由代理转给后端）。
  *
  * 认证：
  * - access token（15 分钟）只放内存，随每个请求带 `Authorization: Bearer`；
@@ -10,19 +8,21 @@
  *   桌面端（Tauri）不方便用 Cookie，登录时声明 `returnRefreshToken`，由 auth store 存起来并在刷新时放进请求体；
  * - 收到 401 时自动刷新一次 access token 并重试原请求；刷新失败则触发「登录失效」回调（回到登录页）。
  */
-import { DEV_BASE } from './backend';
+import { buildUrl, DEV_BASE, normalizeServerUrl } from './serverUrl';
 
-// 初始值仅用于模块加载到 setBaseUrl 之间；发布版真实端口在启动时才确定
+// 初始值仅用于模块加载到 setBaseUrl 之间；真实地址在启动时确定
 let baseUrl: string = DEV_BASE;
 let authToken: string | null = null;
 
-export const setBaseUrl = (url: string): void => {
-  baseUrl = url.replace(/\/$/, '');
+export const setBaseUrl = (value: string): void => {
+  baseUrl = normalizeServerUrl(value);
 };
 export const setAuthToken = (token: string | null): void => {
   authToken = token;
 };
 export const getBaseUrl = (): string => baseUrl;
+/** 同源部署时 baseUrl 为空串，相对路径要基于当前页面的 origin 才能构造 URL */
+const url = (path: string): URL => buildUrl(baseUrl, path, typeof location === 'undefined' ? 'http://localhost' : location.origin);
 
 export class ApiError extends Error {
   constructor(
@@ -111,13 +111,13 @@ const CRED: RequestInit = { credentials: 'include' };
 
 export async function get<T>(path: string, query?: Record<string, unknown>): Promise<T> {
   const build = () => {
-    const url = new URL(baseUrl + path);
+    const u = url(path);
     if (query) {
       for (const [k, v] of Object.entries(query)) {
-        if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
+        if (v !== undefined && v !== null && v !== '') u.searchParams.set(k, String(v));
       }
     }
-    return fetch(url, { ...CRED, headers: headers() });
+    return fetch(u, { ...CRED, headers: headers() });
   };
   return send<T>(build);
 }
@@ -125,7 +125,7 @@ export async function get<T>(path: string, query?: Record<string, unknown>): Pro
 export async function post<T>(path: string, body?: unknown, opts: { auth?: boolean } = {}): Promise<T> {
   return send<T>(
     () =>
-      fetch(baseUrl + path, {
+      fetch(url(path), {
         ...CRED,
         method: 'POST',
         headers: headers({ 'Content-Type': 'application/json' }),
@@ -137,16 +137,16 @@ export async function post<T>(path: string, body?: unknown, opts: { auth?: boole
 
 export async function patch<T>(path: string, body: unknown): Promise<T> {
   return send<T>(() =>
-    fetch(baseUrl + path, { ...CRED, method: 'PATCH', headers: headers({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) })
+    fetch(url(path), { ...CRED, method: 'PATCH', headers: headers({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) })
   );
 }
 
 /** DELETE 没有请求体：乐观锁的 version 放在查询参数里（?version=N） */
 export async function del<T>(path: string, query?: Record<string, unknown>): Promise<T> {
   const build = () => {
-    const url = new URL(baseUrl + path);
-    if (query) for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
-    return fetch(url, { ...CRED, method: 'DELETE', headers: headers() });
+    const u = url(path);
+    if (query) for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null) u.searchParams.set(k, String(v));
+    return fetch(u, { ...CRED, method: 'DELETE', headers: headers() });
   };
   return send<T>(build);
 }
@@ -155,9 +155,9 @@ export async function upload<T>(path: string, file: File, query?: Record<string,
   const build = () => {
     const form = new FormData();
     form.append('file', file);
-    const url = new URL(baseUrl + path);
-    if (query) for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
-    return fetch(url, { ...CRED, method: 'POST', headers: headers(), body: form });
+    const u = url(path);
+    if (query) for (const [k, v] of Object.entries(query)) u.searchParams.set(k, v);
+    return fetch(u, { ...CRED, method: 'POST', headers: headers(), body: form });
   };
   return send<T>(build);
 }

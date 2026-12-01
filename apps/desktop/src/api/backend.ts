@@ -9,7 +9,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
-export const DEV_BASE = 'http://127.0.0.1:17890';
+export { DEV_BASE } from './serverUrl';
+import { DEV_BASE } from './serverUrl';
 const EVENT_BACKEND_READY = 'backend-ready';
 
 /** 是否运行在 Tauri 窗口里 */

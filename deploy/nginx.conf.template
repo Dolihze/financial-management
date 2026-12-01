@@ -1,6 +1,49 @@
-# 由 nginx 官方镜像在启动时用环境变量渲染（只替换 ${FM_UPSTREAM}，其余 $ 开头的 nginx 变量保持不变）。
-# 同域部署：/ 是静态站，/api 反代到后端。HTTPS 终止（证书、80 跳 443、HSTS）属于第五期，
-# 上线前要在本层或云负载均衡处加上，并让后端设 FM_COOKIE_SECURE=1、FM_TRUST_PROXY=1。
+# 由 nginx 官方镜像在启动时用环境变量渲染：只替换 ${FM_UPSTREAM} 与 ${FM_REAL_IP_FROM}，其余 $ 开头的 nginx 变量保持不变
+# （见 Dockerfile.web 的 NGINX_ENVSUBST_FILTER）。
+#
+# 部署形态：HTTPS 在云负载均衡（阿里云 SLB / ALB）终止并托管证书，本容器只监听 80，收到的是负载均衡转发来的明文 HTTP。
+# 同域：/ 是静态站，/api 反代到后端，所以 Web 不需要 CORS，Cookie 的 SameSite=Strict 照常可用。
+# 因此：
+#   - 客户端真实 IP / 协议要从负载均衡传来的 X-Forwarded-For / X-Forwarded-Proto 里取（real_ip + map），
+#     只信任来自 ${FM_REAL_IP_FROM} 的这些头，直连本容器的请求不能伪造它们；
+#   - HSTS 只在「原始请求是 https」时才下发（负载均衡后面本容器看到的是 http，不能用 $scheme 判断）；
+#   - 后端同时需要 FM_COOKIE_SECURE=1、FM_TRUST_PROXY=1。
+
+# ---------- 真实客户端 IP / 协议 ----------
+# 只信任负载均衡所在网段（FM_REAL_IP_FROM，默认 172.16.0.0/12 覆盖 Docker / 阿里云 VPC 的常见内网段，部署时按实际收紧）
+set_real_ip_from ${FM_REAL_IP_FROM};
+real_ip_header X-Forwarded-For;
+real_ip_recursive on;
+
+# 直连本容器的对端地址是否属于可信的负载均衡网段（用 $realip_remote_addr：real_ip 改写 $remote_addr 之前的真实对端）。
+# real_ip 只处理 IP，不管 X-Forwarded-Proto——不加这一层判断，攻击者直连时伪造 X-Forwarded-Proto: https，
+# 后端就会误判为 HTTPS，并让响应带上 HSTS。
+geo $realip_remote_addr $fm_from_trusted_lb {
+    default 0;
+    ${FM_REAL_IP_FROM} 1;
+}
+
+# 原始协议：只有来自可信负载均衡时才采信 X-Forwarded-Proto；否则（不可信来源 / 本地直连调试）一律用 $scheme。
+# 注意不能直接把 $scheme 传给后端：负载均衡后面它永远是 http，后端就会误判为非 HTTPS。
+map "$fm_from_trusted_lb:$http_x_forwarded_proto" $fm_proto {
+    default  $scheme;
+    "1:https" https;
+    "1:http"  http;
+}
+
+# 只有原始请求是 https 才下发 HSTS（明文 http 上下发无效，且本地调试时会让浏览器记住 HSTS 把 localhost 锁成 https）
+map $fm_proto $fm_hsts {
+    default "";
+    https   "max-age=31536000; includeSubDomains";
+}
+
+# ---------- 限流（按真实客户端 IP；后端对登录 / 刷新另有应用层限流，这里是第一道粗粒度防线） ----------
+limit_req_zone  $binary_remote_addr zone=fm_api:10m  rate=30r/s;
+limit_req_zone  $binary_remote_addr zone=fm_auth:10m rate=30r/m;
+limit_conn_zone $binary_remote_addr zone=fm_conn:10m;
+limit_req_status  429;
+limit_conn_status 429;
+
 server {
     listen 80;
     server_name _;
@@ -10,44 +53,53 @@ server {
 
     # 与后端 multipart 的 20MB 单文件上限对齐，留一点表单开销余量
     client_max_body_size 25m;
+    # 慢速攻击防护：请求头 / 请求体必须在合理时间内发完
+    client_header_timeout 15s;
+    client_body_timeout   60s;
+    send_timeout          60s;
+    server_tokens off;
 
-    # 容器健康检查，不经过后端
+    limit_conn fm_conn 50;
+
+    # 安全响应头：
+    # 注意 nginx 的 add_header 继承规则——只要某个 location 里写了任何 add_header，就不再继承 server 级的 add_header。
+    # 所以这些头统一放进 include 片段，在每个写了 add_header 的 location 里都 include 一次，避免 /assets/、/index.html 丢头。
+    include /etc/nginx/fm-security-headers.conf;
+
+    # 容器健康检查，不经过后端、不限流
     location = /healthz {
         access_log off;
         default_type text/plain;
         return 200 "ok\n";
     }
 
-    # API 反向代理：保留原始 Host 与客户端 IP（后端需 FM_TRUST_PROXY=1 才会采信）
-    location /api/ {
-        proxy_pass http://${FM_UPSTREAM};
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_connect_timeout 5s;
-        proxy_read_timeout 120s;   # Excel 导入等较慢请求
-        proxy_send_timeout 120s;
-        proxy_request_buffering on;
+    # 登录 / 刷新 / 登出：更严格的限流，防暴力破解与撞库（突发 10 个，超出直接 429）
+    location ~ ^/api/auth/(login|refresh|logout)$ {
+        limit_req zone=fm_auth burst=10 nodelay;
+        include /etc/nginx/fm-proxy.conf;
     }
 
-    # 带内容哈希的构建产物可长期缓存；入口页不缓存，保证发布后用户拿到新版本
+    # 其余 API
+    location /api/ {
+        limit_req zone=fm_api burst=60 nodelay;
+        include /etc/nginx/fm-proxy.conf;
+    }
+
+    # 带内容哈希的构建产物可长期缓存
     location /assets/ {
-        add_header Cache-Control "public, max-age=31536000, immutable";
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        include /etc/nginx/fm-security-headers.conf;
         try_files $uri =404;
     }
+
+    # 入口页不缓存，保证发布后用户拿到新版本
     location = /index.html {
-        add_header Cache-Control "no-cache";
+        add_header Cache-Control "no-cache" always;
+        include /etc/nginx/fm-security-headers.conf;
     }
 
     # 前端用 hash 路由，不需要 history fallback；未知路径直接 404
     location / {
         try_files $uri $uri/ =404;
     }
-
-    # 基础安全头（CSP 与 HSTS 留到第五期随 HTTPS 一并收紧）
-    add_header X-Content-Type-Options "nosniff" always;
-    add_header X-Frame-Options "DENY" always;
-    add_header Referrer-Policy "same-origin" always;
 }

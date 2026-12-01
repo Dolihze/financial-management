@@ -15,12 +15,21 @@ COPY apps/desktop apps/desktop
 # 只做 vite 构建（类型检查在 CI / 本地 npm run typecheck 完成），产物 apps/desktop/dist
 RUN npx --workspace @fm/desktop vite build
 
-# 阶段二：Nginx 托管静态资源并反代 /api
+# 阶段二：Nginx 托管静态资源并反代 /api。HTTPS 由云负载均衡终止，本容器只监听 80。
 FROM nginx:1.27-alpine
+# 主配置模板（官方镜像会把 /etc/nginx/templates/*.template 渲染到 /etc/nginx/conf.d/，在 http 块里被 include，
+# 所以模板里可以直接写 limit_req_zone / map / set_real_ip_from 等 http 级指令）
 COPY deploy/nginx.conf.template /etc/nginx/templates/default.conf.template
+# 公共片段：同样需要变量渲染的（反代设置）放 templates 目录之外用 envsubst 渲染；不含变量的原样复制
+COPY deploy/fm-security-headers.conf /etc/nginx/fm-security-headers.conf
+COPY deploy/fm-proxy.conf /etc/nginx/fm-proxy.conf.template
+COPY deploy/docker-entrypoint.d/40-render-fm-snippets.sh /docker-entrypoint.d/40-render-fm-snippets.sh
+RUN chmod +x /docker-entrypoint.d/40-render-fm-snippets.sh
 COPY --from=build /repo/apps/desktop/dist /usr/share/nginx/html
-# 后端地址（compose 里服务名 server:17890）；官方镜像启动时会把模板里的 ${...} 用环境变量替换
-ENV FM_UPSTREAM=server:17890
+# 后端地址（compose 里服务名 server:17890）与可信的负载均衡网段；官方镜像启动时只替换这两个变量，不动 nginx 自己的 $ 变量
+ENV FM_UPSTREAM=server:17890 \
+    FM_REAL_IP_FROM=172.16.0.0/12 \
+    NGINX_ENVSUBST_FILTER=^FM_
 EXPOSE 80
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD wget -qO- http://127.0.0.1/healthz >/dev/null || exit 1

@@ -10,8 +10,9 @@
 #   docker compose --profile local up -d --build
 #   首次需在 MinIO 控制台（http://127.0.0.1:9001，minioadmin/minioadmin）创建桶 fm-local
 #
-# 访问入口：http://127.0.0.1:8080（Web 与 /api 同域）。HTTPS 终止（证书、跳转、HSTS）属于第五期：上线前必须在
-# web 前面加 HTTPS（云负载均衡或外层 Nginx / Caddy），并设 FM_COOKIE_SECURE=1；在此之前不要直接暴露到公网。
+# 访问入口：http://127.0.0.1:8080（Web 与 /api 同域）。HTTPS 在云负载均衡（阿里云 SLB / ALB）终止并托管证书，本编排只监听 80；
+# 上线时负载均衡把 443 转发到 web 容器的 80，并设置 FM_COOKIE_SECURE=1、FM_REAL_IP_FROM（负载均衡所在网段）。
+# 证书、80 跳 443 在负载均衡上配置；HSTS 由 web 容器在「原始请求是 https」时下发。
 services:
   # 后端：只在 compose 内部网络暴露，由 web 容器（Nginx）同域反代 /api；不映射到宿主机端口
   server:
@@ -48,6 +49,9 @@ services:
     image: fm-web:latest
     environment:
       FM_UPSTREAM: server:17890
+      # 可信的云负载均衡网段：只有来自这些地址的 X-Forwarded-For / X-Forwarded-Proto 才会被采信（防伪造来源 IP / 协议）。
+      # 默认 172.16.0.0/12 覆盖 Docker 网络与阿里云 VPC 常见内网段；上线时按 SLB / ALB 实际所在网段收紧
+      FM_REAL_IP_FROM: ${FM_REAL_IP_FROM:-172.16.0.0/12}
     ports:
       - "127.0.0.1:8080:80"
     depends_on:

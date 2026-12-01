@@ -1,15 +1,15 @@
 /**
  * 用户 / 角色 / 权限（前后端共用）。
  *
- * 固定两个角色：管理员（admin）、会计（accountant）。路由与菜单都按「权限点」判断，不直接写角色名；
+ * 固定两个角色：管理员（admin）、用户（user）。路由与菜单都按「权限点」判断，不直接写角色名；
  * 以后调整角色能力只改 ROLE_PERMISSIONS 这一处。
  */
-export const USER_ROLES = ['admin', 'accountant'] as const;
+export const USER_ROLES = ['admin', 'user'] as const;
 export type UserRole = (typeof USER_ROLES)[number];
 
 export const USER_ROLE_LABELS: Record<UserRole, string> = {
   admin: '管理员',
-  accountant: '会计'
+  user: '用户'
 };
 
 /**
@@ -23,7 +23,7 @@ export type Permission = (typeof PERMISSIONS)[number];
 
 export const ROLE_PERMISSIONS: Record<UserRole, readonly Permission[]> = {
   admin: ['data:read', 'data:write', 'user:manage'],
-  accountant: ['data:read', 'data:write']
+  user: ['data:read', 'data:write']
 };
 
 export function hasPermission(role: UserRole, permission: Permission): boolean {

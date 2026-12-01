@@ -24,7 +24,7 @@ const ids = async () => ((await sql(ctx.db, "SELECT id FROM auth_session WHERE i
 describe('purgeStaleSessions（清理过期会话）', () => {
   it('只删「失效超过保留期」的会话；近期失效的、仍有效的都保留', async () => {
     ctx = await buildTestApp();
-    const u = await ctx.loginAs('accountant', 'zhang');
+    const u = await ctx.loginAs('user', 'zhang');
     await insertSession(u.userId, 's-revoked-old', { revokedDaysAgo: SESSION_RETENTION_DAYS + 5, expiresInDays: 10 }); // 撤销很久 → 删
     await insertSession(u.userId, 's-expired-old', { expiresInDays: -(SESSION_RETENTION_DAYS + 5) }); // 过期很久、未撤销 → 删
     await insertSession(u.userId, 's-revoked-recent', { revokedDaysAgo: 3, expiresInDays: 10 }); // 刚撤销 → 留（便于排查）
@@ -38,7 +38,7 @@ describe('purgeStaleSessions（清理过期会话）', () => {
 
   it('仍然有效的会话无论创建多久都不会被删（即使 created_at / last_used_at 很早）', async () => {
     ctx = await buildTestApp();
-    const u = await ctx.loginAs('accountant', 'zhang');
+    const u = await ctx.loginAs('user', 'zhang');
     await insertSession(u.userId, 's-old-but-valid', { expiresInDays: 1 }); // created_at 是 90 天前，但没过期没撤销
     expect((await purgeStaleSessions(ctx.db)).deleted).toBe(0);
     expect(await ids()).toEqual(['s-old-but-valid']);
@@ -46,7 +46,7 @@ describe('purgeStaleSessions（清理过期会话）', () => {
 
   it('不影响当前登录会话：清理之后 access token 仍可用、refresh 仍可轮换', async () => {
     ctx = await buildTestApp();
-    await ctx.loginAs('accountant', 'zhang');
+    await ctx.loginAs('user', 'zhang');
     const login = await ctx.injectAs(null, { method: 'POST', url: '/api/auth/login', payload: { username: 'zhang', password: TEST_PASSWORD } });
     const cookie = login.cookies.find((c) => c.name === 'fm_refresh')!.value;
     const u = ((await ctx.injectAs(ctx.adminToken, { url: '/api/users' })).json() as Array<{ id: string; username: string }>).find((x) => x.username === 'zhang')!;
@@ -60,7 +60,7 @@ describe('purgeStaleSessions（清理过期会话）', () => {
 
   it('不碰审计日志：audit_log 一条都不会被删（财务审计永不删除）', async () => {
     ctx = await buildTestApp();
-    const u = await ctx.loginAs('accountant', 'zhang');
+    const u = await ctx.loginAs('user', 'zhang');
     await sql(ctx.db, `INSERT INTO audit_log (id, entity, entity_id, action, payload, created_at, device_id, actor_id, actor_name) VALUES (?,?,?,?,?,?,?,?,?)`)
       .run('a-ancient', 'user', u.userId, 'create', '{}', iso(-3650), 'x', 'system', '系统');
     const before = (await sql(ctx.db, 'SELECT COUNT(*) AS n FROM audit_log').get()) as { n: number };
@@ -71,7 +71,7 @@ describe('purgeStaleSessions（清理过期会话）', () => {
 
   it('多实例：别的实例正持有咨询锁时本次跳过（ran=false），不重复删除', async () => {
     ctx = await buildTestApp();
-    const u = await ctx.loginAs('accountant', 'zhang');
+    const u = await ctx.loginAs('user', 'zhang');
     await insertSession(u.userId, 's-revoked-old', { revokedDaysAgo: 100, expiresInDays: 5 });
 
     // 另一个事务先抢走锁并保持不放
@@ -97,7 +97,7 @@ describe('purgeStaleSessions（清理过期会话）', () => {
 describe('startMaintenance（定时任务）', () => {
   it('到点自动清理；关闭应用后定时器停止；定时器不会拖住进程退出（unref）', async () => {
     ctx = await buildTestApp();
-    const u = await ctx.loginAs('accountant', 'zhang');
+    const u = await ctx.loginAs('user', 'zhang');
     await insertSession(u.userId, 's-revoked-old', { revokedDaysAgo: 100, expiresInDays: 5 });
     const stop = startMaintenance(ctx.app, ctx.db, { intervalMs: 5_000, firstDelayMs: 50 });
     await new Promise((r) => setTimeout(r, 600));

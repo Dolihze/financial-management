@@ -270,12 +270,12 @@ export const migrations: Migration[] = [
     version: 2,
     name: 'users_sessions_audit_actor',
     sql: `
-      -- 用户：固定角色 admin（管理员）/ accountant（会计）；停用 = active 0（不物理删除，审计里仍引用其 id）
+      -- 用户：固定角色 admin（管理员）/ user（用户）；停用 = active 0（不物理删除，审计里仍引用其 id）
       CREATE TABLE app_user (
         id                TEXT PRIMARY KEY,
         username          TEXT NOT NULL,
         display_name      TEXT NOT NULL,
-        role              TEXT NOT NULL CHECK (role IN ('admin','accountant')),
+        role              TEXT NOT NULL CHECK (role IN ('admin','user')),
         password_hash     TEXT NOT NULL,
         active            SMALLINT NOT NULL DEFAULT 1 CHECK (active IN (0,1)),
         failed_attempts   INTEGER NOT NULL DEFAULT 0,

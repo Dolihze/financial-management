@@ -99,12 +99,13 @@ setVersionConflictHandler(() => {
 
 /** 修改自己的密码（需要原密码；成功后其他设备上的登录会被踢下线，当前登录保留） */
 const pwd = reactive({ visible: false, saving: false, oldPassword: '', newPassword: '', confirm: '' });
-const pwdProblem = computed(() => {
-  if (!pwd.newPassword) return '';
-  if (pwd.newPassword !== pwd.confirm && pwd.confirm) return '两次输入的新密码不一致';
-  return passwordProblem(pwd.newPassword) ?? '';
-});
-const pwdCanSave = computed(() => !!pwd.oldPassword && !!pwd.newPassword && pwd.newPassword === pwd.confirm && !pwdProblem.value);
+/** 新密码自身的强度问题（显示在「新密码」下方） */
+const pwdProblem = computed(() => (pwd.newPassword ? (passwordProblem(pwd.newPassword) ?? '') : ''));
+/** 两次输入不一致（显示在「确认新密码」下方；确认框还没填时不提示） */
+const pwdConfirmProblem = computed(() => (pwd.confirm && pwd.newPassword !== pwd.confirm ? '两次输入的新密码不一致' : ''));
+const pwdCanSave = computed(
+  () => !!pwd.oldPassword && !!pwd.newPassword && pwd.newPassword === pwd.confirm && !pwdProblem.value && !pwdConfirmProblem.value
+);
 async function savePassword() {
   if (!pwdCanSave.value || pwd.saving) return;
   pwd.saving = true;
@@ -242,7 +243,7 @@ function onMenuSelect(index: string) {
         <!-- 页面可通过 <Teleport to="#header-actions"> 把操作按钮放到标题栏右侧 -->
         <div id="header-actions" style="margin-left: auto; display: flex; align-items: center; gap: 8px" />
         <!-- 当前用户：显示名 + 角色，下拉里退出登录 -->
-        <el-dropdown v-if="auth.user" style="margin-left: 16px" @command="(c: string) => c === 'logout' && onLogout()">
+        <el-dropdown v-if="auth.user" :tabindex="-1" style="margin-left: 16px" @command="(c: string) => c === 'logout' && onLogout()">
           <span class="user-chip">
             <el-icon><User /></el-icon>
             {{ auth.user.displayName || auth.user.username }}
@@ -280,12 +281,11 @@ function onMenuSelect(index: string) {
     </el-container>
   </el-container>
 
-  <el-dialog v-model="pwd.visible" title="修改密码" width="420px" draggable :close-on-click-modal="false">
-    <el-form label-width="90px" @submit.prevent="savePassword">
+  <el-dialog v-model="pwd.visible" title="修改密码" width="480px" draggable :close-on-click-modal="false">
+    <el-form label-width="130px" @submit.prevent="savePassword">
       <el-form-item label="原密码"><el-input v-model="pwd.oldPassword" type="password" show-password autocomplete="current-password" /></el-form-item>
-      <el-form-item label="新密码"><el-input v-model="pwd.newPassword" type="password" show-password autocomplete="new-password" placeholder="至少 8 位，含字母和数字" /></el-form-item>
-      <el-form-item label="确认新密码"><el-input v-model="pwd.confirm" type="password" show-password autocomplete="new-password" @keyup.enter="savePassword" /></el-form-item>
-      <div v-if="pwdProblem" style="color: #f56c6c; font-size: 13px; margin: -8px 0 8px 90px">{{ pwdProblem }}</div>
+      <el-form-item label="新密码" :error="pwdProblem"><el-input v-model="pwd.newPassword" type="password" show-password autocomplete="new-password" placeholder="至少 8 位，含字母和数字" /></el-form-item>
+      <el-form-item label="确认新密码" :error="pwdConfirmProblem"><el-input v-model="pwd.confirm" type="password" show-password autocomplete="new-password" @keyup.enter="savePassword" /></el-form-item>
     </el-form>
     <template #footer>
       <el-button @click="pwd.visible = false">取消</el-button>

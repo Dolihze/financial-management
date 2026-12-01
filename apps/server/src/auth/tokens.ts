@@ -46,7 +46,7 @@ export async function verifyAccessToken(secret: Uint8Array, token: string): Prom
   try {
     const { payload } = await jwtVerify(token, secret, { issuer: ISSUER, audience: AUDIENCE, algorithms: ['HS256'] });
     if (typeof payload.sub !== 'string' || typeof payload.sid !== 'string') return null;
-    if (payload.role !== 'admin' && payload.role !== 'accountant') return null;
+    if (payload.role !== 'admin' && payload.role !== 'user') return null;
     return { userId: payload.sub, sessionId: payload.sid, role: payload.role };
   } catch {
     return null;

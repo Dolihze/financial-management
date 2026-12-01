@@ -51,7 +51,7 @@ financial-management/
 
 ## 用户、角色与登录
 
-- **角色**：只有两个——**管理员**（`admin`：全部业务功能 + 用户管理 + 操作日志）与**会计**（`accountant`：全部业务功能，不能管理用户、不能看操作日志）。角色到权限点的映射只在 `@fm/shared` 的 `ROLE_PERMISSIONS` 一处。
+- **角色**：只有两个——**管理员**（`admin`：全部业务功能 + 用户管理 + 操作日志）与**用户**（`user`：全部业务功能，不能管理用户、不能看操作日志）。角色到权限点的映射只在 `@fm/shared` 的 `ROLE_PERMISSIONS` 一处。
 - **登录**：用户名 + 密码（Node 内置 scrypt 哈希，≥8 位且含字母和数字）；连续输错 5 次锁 15 分钟；同一账号最多 5 个在线会话，超出挤掉最早的。
 - **令牌**：access token（JWT，15 分钟，仅内存）+ refresh token（30 天，每次刷新轮换，库里只存哈希；旧 token 重放 = 整条会话作废）。refresh token **二选一交付**：Web 只放 `HttpOnly` Cookie（响应体里没有）；桌面端登录时声明 `returnRefreshToken`，只在响应体里取、由前端存本机 localStorage，**后端不再给桌面端下发 Cookie**。停用用户 / 改角色 / 改密码 / 登出会让登录**立即**失效（每个请求都校验会话）。
 - **首个管理员**：后端启动时若用户表为空，用环境变量 `FM_BOOTSTRAP_ADMIN_USER` / `FM_BOOTSTRAP_ADMIN_PASSWORD` 创建一次；`FM_JWT_SECRET`（≥32 字节随机串）必须配置，缺失或太短后端拒绝启动。开发环境（`npm run dev`）自动注入开发密钥并创建 `admin` / `Admin12345`。
@@ -214,7 +214,7 @@ npm run package                  # = tauri build，不再打包后端 / Node 运
 
 - [x] 单机版骨架：账户、记账（收入/支出/借款/贷款）、总览、Excel 导入、删除/撤销、审计日志
 - [x] **多用户改造·第一期：数据层迁移到 PostgreSQL**（异步数据层、事务内行锁 / 咨询锁 / 唯一索引防并发、并发测试，见 `src/concurrency.test.ts`）
-- [x] **多用户改造·第二期：用户 / 角色（管理员、会计）/ 登录（JWT access + refresh 轮换）、审计记录操作人、乐观锁**（`version` 列，请求体带 version，冲突 409 `VERSION_CONFLICT`），前端有登录页、用户管理、操作日志
+- [x] **多用户改造·第二期：用户 / 角色（管理员、用户）/ 登录（JWT access + refresh 轮换）、审计记录操作人、乐观锁**（`version` 列，请求体带 version，冲突 409 `VERSION_CONFLICT`），前端有登录页、用户管理、操作日志
 - [x] **多用户改造·第三期：附件改对象存储（阿里云 OSS，私有桶，后端中转上传 / 代理下载）、后端容器化（Dockerfile + 示例 compose）**；真实上云（建桶、RAM 账号、RDS、容器运行环境）由运维按「部署」一节操作
 - [x] **多用户改造·第四期：Web 与 Tauri 远程模式**——前端是纯客户端（服务器地址可配置，桌面端可在登录页切换）；桌面壳移除随包后端；Web 静态站 + Nginx 与 API 同域部署（`Dockerfile.web`）；refresh token 二选一交付；`FM_TRUST_PROXY`；修复模板下载 / 附件预览不带 token 的 401
 - [x] **多用户改造·第五期：上线加固**——CORS 来源白名单（内置 Tauri 来源 + `FM_CORS_ORIGINS`）；登录 / 刷新按 IP 限流、锁定防枚举、管理员手动解锁；请求层加固（超时、请求体 / multipart 限制、请求 ID、日志脱敏、统一安全响应头）；就绪探针；优雅关闭；过期会话清理；Nginx 适配云负载均衡终止 HTTPS（真实 IP / 协议、HSTS、CSP、限流）；备份恢复脚本、自动化演练与手册。**云上配置与手工演练见「上线检查清单」，完成后方可正式上线**

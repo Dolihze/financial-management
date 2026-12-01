@@ -21,7 +21,7 @@ describe('登录：按 IP 限流', () => {
     expect(limited.json().code).toBe('RATE_LIMITED');
     expect(Number(limited.headers['retry-after'])).toBeGreaterThanOrEqual(1);
     // 被限流的请求不会触发密码校验：连「正确密码」也一样被拒（限流先于认证）
-    await ctx.loginAs('accountant', 'zhang');
+    await ctx.loginAs('user', 'zhang');
     expect((await login('zhang', TEST_PASSWORD, '10.0.0.1')).statusCode).toBe(429);
     // 另一个 IP 不受影响
     expect((await login('zhang', TEST_PASSWORD, '10.0.0.2')).statusCode).toBe(200);
@@ -39,7 +39,7 @@ describe('登录：按 IP 限流', () => {
 
   it('默认限额对正常使用足够宽松（连续登录 / 刷新十几次不被限）', async () => {
     ctx = await buildTestApp();
-    await ctx.loginAs('accountant', 'zhang');
+    await ctx.loginAs('user', 'zhang');
     for (let i = 0; i < 12; i++) expect((await login('zhang', TEST_PASSWORD, '10.0.0.4')).statusCode).toBe(200);
   });
 });
@@ -47,7 +47,7 @@ describe('登录：按 IP 限流', () => {
 describe('登录：防用户名枚举', () => {
   it('不存在的用户名连错 N 次后也同样返回 429，与真实用户的表现一致', async () => {
     ctx = await buildTestApp();
-    await ctx.loginAs('accountant', 'real');
+    await ctx.loginAs('user', 'real');
     const statuses = async (name: string) => {
       const out: number[] = [];
       for (let i = 0; i < MAX_FAILED_ATTEMPTS + 2; i++) out.push((await login(name, 'WrongPass1', `10.1.0.${i}`)).statusCode);
@@ -80,7 +80,7 @@ describe('管理员手动解锁', () => {
 
   it('被锁账号在用户列表里标记 locked；管理员解锁后立即可用正确密码登录，并写审计', async () => {
     ctx = await buildTestApp();
-    await ctx.loginAs('accountant', 'victim');
+    await ctx.loginAs('user', 'victim');
     await lockUser('victim');
     const u = await listUser('victim');
     expect(u.locked).toBe(true);
@@ -93,10 +93,10 @@ describe('管理员手动解锁', () => {
     expect((await listUser('victim')).locked).toBe(false);
   });
 
-  it('只有管理员能解锁（会计 403，匿名 401）；用户不存在 404', async () => {
+  it('只有管理员能解锁（用户角色 403，匿名 401）；用户不存在 404', async () => {
     ctx = await buildTestApp();
-    const acc = await ctx.loginAs('accountant', 'kuaiji');
-    const v = await ctx.loginAs('accountant', 'victim2');
+    const acc = await ctx.loginAs('user', 'member');
+    const v = await ctx.loginAs('user', 'victim2');
     expect((await ctx.injectAs(acc.token, { method: 'POST', url: `/api/users/${v.userId}/unlock` })).statusCode).toBe(403);
     expect((await anon({ method: 'POST', url: `/api/users/${v.userId}/unlock` })).statusCode).toBe(401);
     expect((await ctx.injectAs(ctx.adminToken, { method: 'POST', url: '/api/users/nope/unlock' })).statusCode).toBe(404);

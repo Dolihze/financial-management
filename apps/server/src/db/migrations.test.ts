@@ -127,7 +127,7 @@ describe('PostgreSQL 初始 schema', () => {
     expect(await db.get('SELECT COUNT(*) AS n FROM app_user')).toEqual({ n: 0 });
   });
 
-  it('用户名不区分大小写唯一；角色只允许 admin / accountant；refresh 哈希唯一', async () => {
+  it('用户名不区分大小写唯一；角色只允许 admin / user；refresh 哈希唯一', async () => {
     t = await createTestDb();
     const { db } = t;
     const user = (id: string, name: string, role = 'admin') =>

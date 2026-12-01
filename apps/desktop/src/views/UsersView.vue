@@ -44,7 +44,7 @@ const dlg = reactive({
   target: null as UserAccount | null,
   username: '',
   displayName: '',
-  role: 'accountant' as UserRole,
+  role: 'user' as UserRole,
   password: ''
 });
 const createProblem = computed(() => (dlg.target || !dlg.password ? '' : (passwordProblem(dlg.password) ?? '')));
@@ -53,7 +53,7 @@ const canSave = computed(() =>
 );
 
 function openCreate() {
-  Object.assign(dlg, { visible: true, target: null, username: '', displayName: '', role: 'accountant', password: '' });
+  Object.assign(dlg, { visible: true, target: null, username: '', displayName: '', role: 'user', password: '' });
 }
 function openEdit(u: UserAccount) {
   Object.assign(dlg, { visible: true, target: u, username: u.username, displayName: u.displayName, role: u.role, password: '' });
@@ -145,22 +145,22 @@ async function resetPassword() {
     <el-table :data="rows" border>
       <el-table-column label="用户名" prop="username" min-width="120" />
       <el-table-column label="显示名" prop="displayName" min-width="120" />
-      <el-table-column label="角色" width="110">
+      <el-table-column label="角色" width="200">
         <template #default="{ row }">
           <el-tag :type="row.role === 'admin' ? 'danger' : 'info'">{{ USER_ROLE_LABELS[row.role as UserRole] }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="状态" width="90">
+      <el-table-column label="状态" width="200">
         <template #default="{ row }">
           <el-tag v-if="row.locked" type="warning">已锁定</el-tag>
           <el-tag v-else :type="row.active ? 'success' : 'info'">{{ row.active ? '正常' : '已停用' }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="在线设备数" prop="sessionCount" width="110" />
-      <el-table-column label="创建时间" width="170">
+      <el-table-column label="在线设备数" prop="sessionCount" width="150" />
+      <el-table-column label="创建时间" width="290">
         <template #default="{ row }">{{ row.createdAt.slice(0, 16).replace('T', ' ') }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="320">
+      <el-table-column label="操作" width="250">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button link type="primary" @click="openReset(row)">重置密码</el-button>
@@ -173,7 +173,7 @@ async function resetPassword() {
     </el-table>
 
     <el-dialog v-model="dlg.visible" :title="dlg.target ? '编辑用户' : '新增用户'" width="440px" draggable :close-on-click-modal="false">
-      <el-form label-width="80px" @submit.prevent="save">
+      <el-form label-width="110px" @submit.prevent="save">
         <el-form-item label="用户名"><el-input v-model="dlg.username" :disabled="!!dlg.target" placeholder="登录用，不可修改" maxlength="50" /></el-form-item>
         <el-form-item label="显示名"><el-input v-model="dlg.displayName" placeholder="界面显示的姓名" maxlength="50" /></el-form-item>
         <el-form-item label="角色">
@@ -182,8 +182,7 @@ async function resetPassword() {
           </el-select>
         </el-form-item>
         <template v-if="!dlg.target">
-          <el-form-item label="初始密码"><el-input v-model="dlg.password" type="password" show-password autocomplete="new-password" placeholder="至少 8 位，含字母和数字" /></el-form-item>
-          <div v-if="createProblem" style="color: #f56c6c; font-size: 13px; margin: -8px 0 8px 80px">{{ createProblem }}</div>
+          <el-form-item label="初始密码" :error="createProblem"><el-input v-model="dlg.password" type="password" show-password autocomplete="new-password" placeholder="至少 8 位，含字母和数字" /></el-form-item>
         </template>
       </el-form>
       <template #footer>
@@ -192,13 +191,22 @@ async function resetPassword() {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="pw.visible" :title="`重置密码：${pw.target?.username ?? ''}`" width="420px" draggable :close-on-click-modal="false">
-      <el-form label-width="80px" @submit.prevent="resetPassword">
-        <el-form-item label="新密码">
+    <el-dialog v-model="pw.visible" width="440px" draggable :close-on-click-modal="false">
+      <template #header>
+        <div class="reset-pw-title">
+          <span class="el-dialog__title">重置密码</span>
+          <el-tooltip content="重置后该用户所有设备上的登录立即失效，需用新密码重新登录。" placement="bottom-start" :show-after="100">
+            <el-icon class="reset-pw-hint"><QuestionFilled /></el-icon>
+          </el-tooltip>
+        </div>
+      </template>
+      <el-form label-width="90px" @submit.prevent="resetPassword">
+        <el-form-item label="用户名">
+          <el-input :model-value="pw.target?.username ?? ''" disabled />
+        </el-form-item>
+        <el-form-item label="新密码" :error="pwProblem">
           <el-input v-model="pw.password" type="password" show-password autocomplete="new-password" placeholder="至少 8 位，含字母和数字" @keyup.enter="resetPassword" />
         </el-form-item>
-        <div v-if="pwProblem" style="color: #f56c6c; font-size: 13px; margin: -8px 0 8px 80px">{{ pwProblem }}</div>
-        <div style="color: #909399; font-size: 13px">重置后该用户所有设备上的登录立即失效，需用新密码重新登录。</div>
       </el-form>
       <template #footer>
         <el-button @click="pw.visible = false">取消</el-button>
@@ -207,3 +215,25 @@ async function resetPassword() {
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+/* 重置密码弹窗标题行：标题文字与问号图标在垂直方向居中对齐 */
+.reset-pw-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.reset-pw-title .el-dialog__title {
+  line-height: 1;
+}
+/* 标题旁的问号提示图标 */
+.reset-pw-hint {
+  font-size: 18px;
+  color: #909399;
+  cursor: help;
+  outline: none;
+}
+.reset-pw-hint:hover {
+  color: var(--el-color-primary);
+}
+</style>

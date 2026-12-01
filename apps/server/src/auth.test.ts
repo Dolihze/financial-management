@@ -19,11 +19,11 @@ const cookieOf = (res: { cookies: Array<{ name: string; value: string }> }) => r
 
 describe('登录与令牌', () => {
   it('登录成功返回 access token 与用户信息，refresh token 只放 HttpOnly Cookie（不在响应体里）', async () => {
-    await ctx.loginAs('accountant', 'zhang');
+    await ctx.loginAs('user', 'zhang');
     const res = await login('zhang');
     expect(res.statusCode).toBe(200);
     const body = res.json();
-    expect(body).toMatchObject({ user: { username: 'zhang', role: 'accountant' }, expiresIn: 900 });
+    expect(body).toMatchObject({ user: { username: 'zhang', role: 'user' }, expiresIn: 900 });
     expect(typeof body.accessToken).toBe('string');
     expect(body.refreshToken).toBeUndefined();
     const c = res.cookies.find((x) => x.name === 'fm_refresh')!;
@@ -33,7 +33,7 @@ describe('登录与令牌', () => {
   });
 
   it('桌面端声明 returnRefreshToken 时，refresh token 只出现在响应体里，不再下发 Cookie（二选一）', async () => {
-    await ctx.loginAs('accountant', 'zhang');
+    await ctx.loginAs('user', 'zhang');
     const res = await login('zhang', TEST_PASSWORD, { returnRefreshToken: true });
     const token = res.json().refreshToken as string;
     expect(typeof token).toBe('string');
@@ -49,7 +49,7 @@ describe('登录与令牌', () => {
   });
 
   it('Web（不声明 returnRefreshToken）：只下发 Cookie，响应体里没有 refresh token', async () => {
-    await ctx.loginAs('accountant', 'zhang');
+    await ctx.loginAs('user', 'zhang');
     const res = await login('zhang');
     expect(res.json().refreshToken).toBeUndefined();
     expect(cookieOf(res)).toBeTruthy();
@@ -59,7 +59,7 @@ describe('登录与令牌', () => {
   });
 
   it('用户名不区分大小写；错误密码与不存在的用户返回同样的 401（不泄露用户名是否存在）', async () => {
-    await ctx.loginAs('accountant', 'Zhang');
+    await ctx.loginAs('user', 'Zhang');
     expect((await login('zHANG')).statusCode).toBe(200);
     const wrongPw = await login('Zhang', 'Wrong12345');
     const noUser = await login('nobody', 'Wrong12345');
@@ -77,7 +77,7 @@ describe('登录与令牌', () => {
   });
 
   it('refresh：换新 token 后旧 refresh 失效；重放旧 refresh 会让整条会话作废（连新的也不能用）', async () => {
-    await ctx.loginAs('accountant', 'zhang');
+    await ctx.loginAs('user', 'zhang');
     const r0 = cookieOf(await login('zhang'))!;
     const refresh = (token: string) => anon({ method: 'POST', url: '/api/auth/refresh', payload: { refreshToken: token } });
 
@@ -93,7 +93,7 @@ describe('登录与令牌', () => {
   });
 
   it('refresh 经 Cookie 工作（Web 端）；没有 token 返回 401；登出后 refresh 失效', async () => {
-    await ctx.loginAs('accountant', 'zhang');
+    await ctx.loginAs('user', 'zhang');
     const loginRes = await login('zhang');
     const r0 = cookieOf(loginRes)!;
     const viaCookie = await anon({ method: 'POST', url: '/api/auth/refresh', payload: {}, cookies: { fm_refresh: r0 } });
@@ -106,7 +106,7 @@ describe('登录与令牌', () => {
   });
 
   it('同一个 refresh token 并发刷新：恰好一个成功', async () => {
-    await ctx.loginAs('accountant', 'zhang');
+    await ctx.loginAs('user', 'zhang');
     const r0 = cookieOf(await login('zhang'))!;
     const rs = await Promise.all(
       Array.from({ length: 5 }, () => anon({ method: 'POST', url: '/api/auth/refresh', payload: { refreshToken: r0 } }))
@@ -116,7 +116,7 @@ describe('登录与令牌', () => {
   });
 
   it('refresh token 在库里只存哈希，不存明文', async () => {
-    await ctx.loginAs('accountant', 'zhang');
+    await ctx.loginAs('user', 'zhang');
     const r0 = cookieOf(await login('zhang'))!;
     const rows = (await sql(ctx.db, 'SELECT refresh_hash FROM auth_session').all()) as Array<{ refresh_hash: string }>;
     expect(rows.some((r) => r.refresh_hash === r0)).toBe(false);
@@ -126,7 +126,7 @@ describe('登录与令牌', () => {
 
 describe('在线会话上限（每个账号 5 个）', () => {
   it(`第 ${MAX_SESSIONS_PER_USER + 1} 次登录会挤掉最早的会话，其 token 立即失效，其余仍可用`, async () => {
-    await ctx.loginAs('accountant', 'zhang');
+    await ctx.loginAs('user', 'zhang');
     const tokens: string[] = [];
     for (let i = 0; i < MAX_SESSIONS_PER_USER + 1; i++) {
       tokens.push((await login('zhang')).json().accessToken);
@@ -141,7 +141,7 @@ describe('在线会话上限（每个账号 5 个）', () => {
   });
 
   it('同一账号同时并发登录很多次：存活会话数仍不超过上限', async () => {
-    await ctx.loginAs('accountant', 'zhang');
+    await ctx.loginAs('user', 'zhang');
     const rs = await Promise.all(Array.from({ length: 12 }, () => login('zhang')));
     expect(rs.every((r) => r.statusCode === 200)).toBe(true);
     const alive = (await sql(ctx.db, "SELECT COUNT(*) AS n FROM auth_session s JOIN app_user u ON u.id = s.user_id WHERE u.username='zhang' AND s.revoked_at IS NULL").get()) as { n: number };
@@ -151,7 +151,7 @@ describe('在线会话上限（每个账号 5 个）', () => {
 
 describe('登录失败锁定', () => {
   it(`连续输错 ${MAX_FAILED_ATTEMPTS} 次后锁定（正确密码也进不去，429）；成功登录会清零计数`, async () => {
-    await ctx.loginAs('accountant', 'zhang');
+    await ctx.loginAs('user', 'zhang');
     for (let i = 0; i < MAX_FAILED_ATTEMPTS - 1; i++) expect((await login('zhang', 'Wrong12345')).statusCode).toBe(401);
     expect((await login('zhang')).statusCode).toBe(200); // 没到上限，成功后清零
     for (let i = 0; i < MAX_FAILED_ATTEMPTS; i++) await login('zhang', 'Wrong12345');
@@ -161,11 +161,11 @@ describe('登录失败锁定', () => {
   });
 });
 
-describe('权限：管理员 / 会计', () => {
-  it('会计可读写业务数据，但不能管理用户、不能看审计日志（403）', async () => {
-    const acc = await ctx.loginAs('accountant', 'kuaiji');
+describe('权限：管理员 / 用户', () => {
+  it('用户角色可读写业务数据，但不能管理用户、不能看审计日志（403）', async () => {
+    const acc = await ctx.loginAs('user', 'member');
     const mk = await ctx.injectAs(acc.token, {
-      method: 'POST', url: '/api/accounts', payload: { name: '会计建的', type: 'alipay' }
+      method: 'POST', url: '/api/accounts', payload: { name: '普通用户建的', type: 'alipay' }
     });
     expect(mk.statusCode).toBe(201);
     expect((await ctx.injectAs(acc.token, { url: '/api/accounts' })).statusCode).toBe(200);
@@ -176,19 +176,19 @@ describe('权限：管理员 / 会计', () => {
   });
 
   it('管理员可管理用户与查看审计，审计里带操作人', async () => {
-    const acc = await ctx.loginAs('accountant', 'kuaiji');
-    await ctx.injectAs(acc.token, { method: 'POST', url: '/api/accounts', payload: { name: '会计建的', type: 'alipay' } });
+    const acc = await ctx.loginAs('user', 'member');
+    await ctx.injectAs(acc.token, { method: 'POST', url: '/api/accounts', payload: { name: '普通用户建的', type: 'alipay' } });
     const audit = await ctx.injectAs(ctx.adminToken, { url: '/api/audit?entity=account' });
     expect(audit.statusCode).toBe(200);
-    expect(audit.json().items[0]).toMatchObject({ entity: 'account', action: 'create', actorId: acc.userId, actorName: 'kuaiji' });
+    expect(audit.json().items[0]).toMatchObject({ entity: 'account', action: 'create', actorId: acc.userId, actorName: 'member' });
   });
 
   it('业务写入的审计带操作人，业务表 device_id 写操作人的用户 id', async () => {
-    const acc = await ctx.loginAs('accountant', 'kuaiji');
+    const acc = await ctx.loginAs('user', 'member');
     const a = (await ctx.injectAs(acc.token, { method: 'POST', url: '/api/accounts', payload: { name: '操作人账户', type: 'alipay' } })).json() as { id: string };
     expect(await sql(ctx.db, 'SELECT device_id FROM account WHERE id = ?').get(a.id)).toEqual({ device_id: acc.userId });
     expect(await sql(ctx.db, "SELECT actor_id, actor_name, device_id FROM audit_log WHERE entity='account' AND entity_id = ?").get(a.id)).toEqual({
-      actor_id: acc.userId, actor_name: 'kuaiji', device_id: acc.userId
+      actor_id: acc.userId, actor_name: 'member', device_id: acc.userId
     });
   });
 
@@ -224,40 +224,40 @@ describe('权限：管理员 / 会计', () => {
 describe('用户管理', () => {
   const create = (body: object, token = ctx?.adminToken) => ctx.injectAs(token, { method: 'POST', url: '/api/users', payload: body });
 
-  it('新增用户：密码强度校验、用户名唯一（不区分大小写）、角色只能是管理员/会计', async () => {
-    expect((await create({ username: 'wang', role: 'accountant', password: 'short1' })).statusCode).toBe(400);
-    expect((await create({ username: 'wang', role: 'accountant', password: 'onlyletters' })).statusCode).toBe(400);
+  it('新增用户：密码强度校验、用户名唯一（不区分大小写）、角色只能是管理员/用户', async () => {
+    expect((await create({ username: 'wang', role: 'user', password: 'short1' })).statusCode).toBe(400);
+    expect((await create({ username: 'wang', role: 'user', password: 'onlyletters' })).statusCode).toBe(400);
     expect((await create({ username: 'wang', role: 'cashier', password: TEST_PASSWORD })).statusCode).toBe(400);
-    const ok = await create({ username: 'wang', displayName: '王会计', role: 'accountant', password: TEST_PASSWORD });
+    const ok = await create({ username: 'wang', displayName: '小王', role: 'user', password: TEST_PASSWORD });
     expect(ok.statusCode).toBe(201);
-    expect(ok.json()).toMatchObject({ username: 'wang', displayName: '王会计', role: 'accountant', active: true, version: 1 });
-    expect((await create({ username: 'WANG', role: 'accountant', password: TEST_PASSWORD })).statusCode).toBe(409);
+    expect(ok.json()).toMatchObject({ username: 'wang', displayName: '小王', role: 'user', active: true, version: 1 });
+    expect((await create({ username: 'WANG', role: 'user', password: TEST_PASSWORD })).statusCode).toBe(409);
   });
 
   it('停用用户：已登录的会话立即失效，且无法再登录；不能停用 / 降级最后一个管理员', async () => {
-    const acc = await ctx.loginAs('accountant', 'kuaiji');
+    const acc = await ctx.loginAs('user', 'member');
     const list = (await ctx.injectAs(ctx.adminToken, { url: '/api/users' })).json() as Array<{ id: string; username: string; version: number }>;
-    const u = list.find((x) => x.username === 'kuaiji')!;
+    const u = list.find((x) => x.username === 'member')!;
     expect((await ctx.injectAs(acc.token, { url: '/api/auth/me' })).statusCode).toBe(200);
 
     const off = await ctx.injectAs(ctx.adminToken, { method: 'PATCH', url: `/api/users/${u.id}`, payload: { version: u.version, active: false } });
     expect(off.statusCode).toBe(200);
     expect((await ctx.injectAs(acc.token, { url: '/api/auth/me' })).statusCode).toBe(401);
-    expect((await login('kuaiji')).statusCode).toBe(403);
+    expect((await login('member')).statusCode).toBe(403);
 
     const admin = list.find((x) => x.username === 'admin')!;
     const last = await ctx.injectAs(ctx.adminToken, { method: 'PATCH', url: `/api/users/${admin.id}`, payload: { version: admin.version, active: false } });
     expect(last.statusCode).toBe(409);
     expect(last.json().code).toBe('LAST_ADMIN');
-    const demote = await ctx.injectAs(ctx.adminToken, { method: 'PATCH', url: `/api/users/${admin.id}`, payload: { version: admin.version, role: 'accountant' } });
+    const demote = await ctx.injectAs(ctx.adminToken, { method: 'PATCH', url: `/api/users/${admin.id}`, payload: { version: admin.version, role: 'user' } });
     expect(demote.json().code).toBe('LAST_ADMIN');
   });
 
   it('改角色：该用户的所有会话立即下线（refresh 也失效），必须重新登录才拿到新角色的权限', async () => {
-    const acc = await ctx.loginAs('accountant', 'kuaiji');
-    const refreshToken = (await login('kuaiji', TEST_PASSWORD, { returnRefreshToken: true })).json().refreshToken as string;
+    const acc = await ctx.loginAs('user', 'member');
+    const refreshToken = (await login('member', TEST_PASSWORD, { returnRefreshToken: true })).json().refreshToken as string;
     const list = (await ctx.injectAs(ctx.adminToken, { url: '/api/users' })).json() as Array<{ id: string; username: string; version: number }>;
-    const u = list.find((x) => x.username === 'kuaiji')!;
+    const u = list.find((x) => x.username === 'member')!;
     const res = await ctx.injectAs(ctx.adminToken, { method: 'PATCH', url: `/api/users/${u.id}`, payload: { version: u.version, role: 'admin' } });
     expect(res.statusCode).toBe(200);
     // 旧 token 立即失效（不是等 15 分钟过期）
@@ -267,7 +267,7 @@ describe('用户管理', () => {
     const alive = (await sql(ctx.db, "SELECT COUNT(*) AS n FROM auth_session WHERE user_id = ? AND revoked_at IS NULL").get(u.id)) as { n: number };
     expect(alive.n).toBe(0);
     // 重新登录后是管理员
-    expect((await login('kuaiji')).json().user.role).toBe('admin');
+    expect((await login('member')).json().user.role).toBe('admin');
   });
 
   it('两个管理员同时互相降级：至少保留一个有效管理员', async () => {
@@ -276,8 +276,8 @@ describe('用户管理', () => {
     const a1 = list.find((x) => x.username === 'admin')!;
     const a2 = list.find((x) => x.username === 'admin2')!;
     const rs = await Promise.all([
-      ctx.injectAs(ctx.adminToken, { method: 'PATCH', url: `/api/users/${a2.id}`, payload: { version: a2.version, role: 'accountant' } }),
-      ctx.injectAs(second.token, { method: 'PATCH', url: `/api/users/${a1.id}`, payload: { version: a1.version, role: 'accountant' } })
+      ctx.injectAs(ctx.adminToken, { method: 'PATCH', url: `/api/users/${a2.id}`, payload: { version: a2.version, role: 'user' } }),
+      ctx.injectAs(second.token, { method: 'PATCH', url: `/api/users/${a1.id}`, payload: { version: a1.version, role: 'user' } })
     ]);
     void rs;
     const admins = (await sql(ctx.db, "SELECT COUNT(*) AS n FROM app_user WHERE role='admin' AND active=1").get()) as { n: number };
@@ -285,14 +285,14 @@ describe('用户管理', () => {
   });
 
   it('重置密码：旧密码作废、全部会话下线、新密码可登录；改自己的密码需原密码，并保留当前会话', async () => {
-    const acc = await ctx.loginAs('accountant', 'kuaiji');
+    const acc = await ctx.loginAs('user', 'member');
     const list = (await ctx.injectAs(ctx.adminToken, { url: '/api/users' })).json() as Array<{ id: string; username: string; version: number }>;
-    const u = list.find((x) => x.username === 'kuaiji')!;
+    const u = list.find((x) => x.username === 'member')!;
     const reset = await ctx.injectAs(ctx.adminToken, { method: 'POST', url: `/api/users/${u.id}/reset-password`, payload: { version: u.version, newPassword: 'NewPass123' } });
     expect(reset.statusCode).toBe(200);
     expect((await ctx.injectAs(acc.token, { url: '/api/auth/me' })).statusCode).toBe(401);
-    expect((await login('kuaiji', TEST_PASSWORD)).statusCode).toBe(401);
-    const again = await login('kuaiji', 'NewPass123');
+    expect((await login('member', TEST_PASSWORD)).statusCode).toBe(401);
+    const again = await login('member', 'NewPass123');
     expect(again.statusCode).toBe(200);
 
     const tk = again.json().accessToken as string;
@@ -301,7 +301,7 @@ describe('用户管理', () => {
     const ok = await ctx.injectAs(tk, { method: 'POST', url: '/api/auth/change-password', payload: { oldPassword: 'NewPass123', newPassword: 'Another123' } });
     expect(ok.statusCode).toBe(200);
     expect((await ctx.injectAs(tk, { url: '/api/auth/me' })).statusCode).toBe(200); // 当前会话保留
-    expect((await login('kuaiji', 'Another123')).statusCode).toBe(200);
+    expect((await login('member', 'Another123')).statusCode).toBe(200);
   });
 });
 

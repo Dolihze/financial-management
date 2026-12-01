@@ -50,29 +50,33 @@ function search() {
   void load();
 }
 const when = (iso: string) => iso.slice(0, 19).replace('T', ' ');
-const brief = (p: unknown) => {
-  const s = JSON.stringify(p);
-  return s.length > 160 ? `${s.slice(0, 160)}…` : s;
-};
+/** 单元格里显示的一行紧凑 JSON（过长由 CSS 省略） */
+const full = (p: unknown) => JSON.stringify(p) ?? '';
+/** 鼠标悬停时浏览器原生提示显示的内容：带缩进的完整 JSON，便于阅读 */
+const detail = (p: unknown) => JSON.stringify(p, null, 2) ?? '';
 </script>
 
 <template>
   <div v-loading="loading">
-    <div style="display: flex; gap: 8px; margin-bottom: 12px">
+    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px">
       <el-select v-model="filter.entity" clearable placeholder="全部对象" style="width: 160px" @change="search">
         <el-option v-for="(label, key) in ENTITY_LABELS" :key="key" :label="label" :value="key" />
       </el-select>
       <el-select v-model="filter.action" clearable placeholder="全部操作" style="width: 160px" @change="search">
         <el-option v-for="(label, key) in ACTION_LABELS" :key="key" :label="label" :value="key" />
       </el-select>
-      <el-button icon="Refresh" @click="load">刷新</el-button>
+      <el-button size="large" icon="Refresh" style="margin-left: auto; height: 40px" @click="load">刷新</el-button>
     </div>
     <el-table :data="items" border>
-      <el-table-column label="时间" width="170"><template #default="{ row }">{{ when(row.createdAt) }}</template></el-table-column>
+      <el-table-column label="时间" width="250"><template #default="{ row }">{{ when(row.createdAt) }}</template></el-table-column>
       <el-table-column label="操作人" width="130"><template #default="{ row }">{{ row.actorName || '—' }}</template></el-table-column>
       <el-table-column label="对象" width="110"><template #default="{ row }">{{ ENTITY_LABELS[row.entity] ?? row.entity }}</template></el-table-column>
-      <el-table-column label="操作" width="110"><template #default="{ row }">{{ ACTION_LABELS[row.action] ?? row.action }}</template></el-table-column>
-      <el-table-column label="内容" min-width="300" show-overflow-tooltip><template #default="{ row }">{{ brief(row.payload) }}</template></el-table-column>
+      <el-table-column label="操作" width="160"><template #default="{ row }">{{ ACTION_LABELS[row.action] ?? row.action }}</template></el-table-column>
+      <el-table-column label="内容" min-width="300">
+        <template #default="{ row }">
+          <div class="audit-content" :title="detail(row.payload)">{{ full(row.payload) }}</div>
+        </template>
+      </el-table-column>
       <template #empty><span>暂无记录</span></template>
     </el-table>
     <div v-if="total > PAGE_SIZE" style="margin-top: 12px; display: flex; justify-content: flex-end">
@@ -80,3 +84,12 @@ const brief = (p: unknown) => {
     </div>
   </div>
 </template>
+
+<style scoped>
+/* 内容单行显示，超出省略；完整内容走浏览器原生 title 提示 */
+.audit-content {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+</style>

@@ -387,3 +387,11 @@ body {
   cursor: pointer;
   color: #303133;
 }
+/*
+ * el-dropdown 的触发元素默认可聚焦（tabindex=0），点击后焦点停在上面会出现轮廓框。
+ * App.vue 里已用 :tabindex="-1" 禁止 Tab 聚焦；点击聚焦产生的轮廓也一并去掉。
+ */
+.user-chip:focus,
+.user-chip:focus-visible {
+  outline: none;
+}

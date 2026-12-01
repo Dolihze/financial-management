@@ -21,7 +21,7 @@ import { AppError, newId, nowIso } from '../utils';
 import { writeAudit } from './audit';
 import { MAX_BATCH_NO, UNBATCHED_NO } from './batchService';
 import { batchTitleOf, MAX_BATCH_YEAR, MIN_BATCH_YEAR } from '@fm/shared';
-import { CategoryService, PROJECT_INCOME_CATEGORY_NAME } from './categoryService';
+import { PROJECT_INCOME_CATEGORY_NAME } from './categoryService';
 import { assertContractWritable, assertProjectWritable } from './sealGuard';
 import { TransactionService } from './transactionService';
 
@@ -135,6 +135,18 @@ interface ParseOutcome {
   total: number;
 }
 
+/** Excel 读取阶段的一行（不碰库）：批次单元格只拆分格式，尚未按区域校验 */
+type SheetRow = Omit<ParsedProjectRow, 'batchNo' | 'batchArea'> & {
+  /** undefined = 没有「批次」列；null = 有这一列但单元格为空；否则是拆分后的（尚未按区域校验的）批次写法 */
+  batchCell: { n: number; kind: 'batch' | 'year' | 'plain'; raw: string } | null | undefined;
+};
+
+interface SheetOutcome {
+  rows: SheetRow[];
+  errors: ImportRowError[];
+  total: number;
+}
+
 function cellText(v: ExcelJS.CellValue): string {
   if (v == null) return '';
   if (v instanceof Date) return v.toISOString().slice(0, 10);
@@ -194,7 +206,6 @@ const parseYesNo = (v: ExcelJS.CellValue): boolean => cellText(v) === '是';
 
 export class ProjectService {
   private readonly txService: TransactionService;
-  private readonly categories: CategoryService;
 
   constructor(
     private readonly db: Db,
@@ -202,7 +213,6 @@ export class ProjectService {
     attachmentsDir?: string
   ) {
     this.txService = new TransactionService(db, deviceId, attachmentsDir);
-    this.categories = new CategoryService(db, deviceId);
   }
 
   /** 入账流水的内置分类 id；分类不存在（极端情况，如被手工改库）返回 null，入账仍可进行但不带分类 */
@@ -653,7 +663,12 @@ export class ProjectService {
     return Buffer.from(await wb.xlsx.writeBuffer());
   }
 
-  private async parse(buffer: Buffer, db: Queryable = this.db): Promise<ParseOutcome> {
+  /**
+   * 第 1 步（不碰数据库）：读取并解析 Excel，校验单元格格式与「同一文件内项目名称重复」。
+   * 这一步只消耗 CPU，可以放在事务和锁的外面执行；与库里数据有关的校验放在 validateAgainstDb。
+   * 返回的每一行里，批次列已按「Excel 区域列 > 默认甘肃电信」解析（已有项目的区域要查库才知道，见 validateAgainstDb 的重解析）。
+   */
+  private async readSheet(buffer: Buffer): Promise<SheetOutcome> {
     const wb = new ExcelJS.Workbook();
     try {
       await wb.xlsx.load(buffer as unknown as ArrayBuffer);
@@ -682,15 +697,11 @@ export class ProjectService {
     const cell = (row: ExcelJS.Row, h: Header) => (has(h) ? row.getCell(colOf.get(h)!).value : null);
     const knownCols = PROJECT_IMPORT_HEADERS.filter((h) => has(h));
 
-    const rows: ParsedProjectRow[] = [];
+    const rows: SheetRow[] = [];
     const errors: ImportRowError[] = [];
     const seen = new Map<string, number>(); // 项目名称 -> 首次出现的行号（项目名称是唯一键）
     let total = 0;
-    // 库里已有项目的区域（Excel 没有「区域」列时，批次列按它所在区域解释）
-    const existingArea = new Map<string, ProjectArea>();
 
-    // eachRow 的回调是同步的，而逐行校验要查库（已有项目的区域）：先收集数据行，再顺序处理
-    const dataRows: Array<{ excelRow: ExcelJS.Row; rowNumber: number }> = [];
     ws.eachRow((excelRow, rowNumber) => {
       if (rowNumber <= 1) return; // 第 1 行表头
       if (knownCols.every((h) => cellText(cell(excelRow, h)) === '')) return; // 空行（只看表里存在的列）
@@ -698,10 +709,6 @@ export class ProjectService {
       // 不按固定行号跳过，这样「第 2 行合计」和「第 2 行说明 + 第 3 行合计」两种 Excel 结构都能导入。
       const rowName = cellText(cell(excelRow, '项目名称')).replace(/\s+/g, '');
       if (rowName === '合计' || rowName === '项目名称') return;
-      dataRows.push({ excelRow, rowNumber });
-    });
-
-    for (const { excelRow, rowNumber } of dataRows) {
       total += 1;
       try {
         const name = cellText(cell(excelRow, '项目名称'));
@@ -709,8 +716,6 @@ export class ProjectService {
         if (name.length > 100) throw new Error('项目名称不能超过 100 个字符');
         const dupRow = seen.get(name);
         if (dupRow !== undefined) throw new Error(`项目名称「${name}」与第 ${dupRow} 行重复`);
-        const hit = await db.get<{ area: ProjectArea }>('SELECT area FROM project WHERE name = ? AND archived = 0', name);
-        if (hit) existingArea.set(name, hit.area);
 
         // 没有这一列 -> null / undefined（表示「不涉及」）；有这一列 -> 按单元格内容解析（空单元格也是明确的值）
         const text = (h: Header, max: number, label: string): string | null => {
@@ -730,23 +735,14 @@ export class ProjectService {
           return v as ProjectArea;
         };
 
-        const area = parseArea();
-        // 项目导入后的有效区域：Excel 区域列 > 已有项目当前区域 > 默认甘肃电信；批次列（批次号 / 年份）按它来解释
-        const batchArea = area ?? existingArea.get(name) ?? DEFAULT_PROJECT_AREA;
-        let batchNo: number | null | undefined;
-        if (has('批次')) {
-          const parsed = parseBatchCell(cell(excelRow, '批次'));
-          batchNo = parsed === null ? null : validateBatchNo(batchArea, parsed);
-        }
-
         rows.push({
           row: rowNumber,
           name,
           contractPrice: parseMoney(cell(excelRow, '合同价'), '合同价'),
           contractNo: text('合同编号', 50, '合同编号'),
-          batchNo,
-          batchArea,
-          area,
+          // 批次单元格先只做格式拆分；它该按哪个区域校验，要等知道「已有项目当前区域」之后（validateAgainstDb）才能定
+          batchCell: has('批次') ? parseBatchCell(cell(excelRow, '批次')) : undefined,
+          area: parseArea(),
           region: text('地市', 50, '地市'),
           qxReceived: money('企信实收'),
           qxSubcontractFee: money('企信支付下家'),
@@ -761,52 +757,144 @@ export class ProjectService {
       } catch (e) {
         errors.push({ row: rowNumber, message: e instanceof Error ? e.message : String(e) });
       }
-    }
-    await this.checkPaidNeedsContract(db, rows, errors);
-    await this.checkAreaConsistency(db, rows, errors);
-    await this.checkSealedBatches(db, rows, errors);
+    });
     return { rows, errors, total };
   }
 
   /**
-   * 导入不能触碰存档批次（存档整批只读；要导入请先在「存档」页取消存档）。按行报错，预览与确认导入一致。
-   * 命中存档批次的情形：
-   * - 更新的已有项目，当前就在存档批次的合同里（改它、或把它移出合同都不行）；
-   * - Excel 的合同编号对应的已有合同在存档批次里（无论新增项目还是更新项目，都等于往存档批次里写）；
-   * - Excel 的合同编号是新合同，按 Excel「批次」列将创建在一个已存档的批次里。
-   * 注意：错误信息里的行号是 Excel 的行号。
+   * 第 2 步（查库校验）：把项目、合同、批次用**固定条数的批量查询**一次性取回内存，再逐行在内存里判断，
+   * 不再逐行查库（几千行的导入也只有个位数次查询，持有锁的时间和行数基本无关）。
+   * 规则与此前完全一致：批次列按区域校验、合同必须填写才能「企信收到钱」、区域严格一致、不能触碰存档批次。
+   * 错误信息里的行号是 Excel 的行号。db 传事务连接时，校验与随后的写入在同一事务里。
    */
-  private async checkSealedBatches(db: Queryable, rows: ParsedProjectRow[], errors: ImportRowError[]): Promise<void> {
-    if (rows.length === 0) return;
-    const existing = await this.existingByName(db, rows.map((r) => r.name));
-    type Hit = { area: ProjectArea; batchNo: number; sealedAt: string | null } | undefined;
-    for (const r of rows) {
-      const reasons: string[] = [];
-      const hit = existing.get(r.name);
-      const cur = hit
-        ? await db.get<NonNullable<Hit>>(
-            `SELECT b.area AS area, b.batch_no AS "batchNo", b.sealed_at AS "sealedAt" FROM project p
-             JOIN contract c ON c.id = p.contract_id JOIN batch b ON b.id = c.batch_id WHERE p.id = ?`,
-            hit.id
-          )
-        : undefined;
-      if (cur?.sealedAt) reasons.push(`该项目目前在已存档的「${batchTitleOf(cur.area, cur.batchNo)}」里`);
+  private async validateAgainstDb(db: Queryable, sheet: SheetOutcome): Promise<ParseOutcome> {
+    const errors: ImportRowError[] = [...sheet.errors];
+    const names = [...new Set(sheet.rows.map((r) => r.name))];
 
+    // 1) 已有项目（含当前区域、合同归属、是否已标记企信收到钱）与它们的已入账字段
+    const existing = await this.existingByName(db, names);
+    const curRows =
+      existing.size === 0
+        ? []
+        : await db.all<{ id: string; area: ProjectArea; contract_no: string; contract_id: string | null; sh_paid: number }>(
+            'SELECT id, area, contract_no, contract_id, sh_paid FROM project WHERE id = ANY(?)',
+            [...existing.values()].map((v) => v.id)
+          );
+    const curById = new Map(curRows.map((r) => [r.id, r]));
+
+    // 2) 这些已有项目当前所在的批次（用于「不能改存档批次里的项目」）
+    const ownBatchRows =
+      curRows.length === 0
+        ? []
+        : await db.all<{ projectId: string; area: ProjectArea; batchNo: number; sealedAt: string | null }>(
+            `SELECT p.id AS "projectId", b.area AS area, b.batch_no AS "batchNo", b.sealed_at AS "sealedAt"
+             FROM project p JOIN contract c ON c.id = p.contract_id JOIN batch b ON b.id = c.batch_id
+             WHERE p.id = ANY(?)`,
+            curRows.map((r) => r.id)
+          );
+    const ownBatchByProject = new Map(ownBatchRows.map((r) => [r.projectId, r]));
+
+    // 3) Excel 里引用到的合同编号 -> 已存在合同所在批次（区域 / 批次号 / 是否存档）
+    const contractNos = [...new Set(sheet.rows.map((r) => r.contractNo).filter((n): n is string => Boolean(n)))];
+    const contractRows =
+      contractNos.length === 0
+        ? []
+        : await db.all<{ contractNo: string; area: ProjectArea; batchNo: number; sealedAt: string | null }>(
+            `SELECT c.contract_no AS "contractNo", b.area AS area, b.batch_no AS "batchNo", b.sealed_at AS "sealedAt"
+             FROM contract c JOIN batch b ON b.id = c.batch_id WHERE c.contract_no = ANY(?) AND c.archived = 0`,
+            contractNos
+          );
+    const contractByNo = new Map(contractRows.map((r) => [r.contractNo, r]));
+
+    // 4) 新合同将落入的批次是否已存档：按 (区域, 批次号) 一次取回所有可能用到的批次
+    //    先在内存里解出每一行最终的区域与批次号（批次列要按区域校验，区域取决于 Excel 区域列 / 已有项目当前区域）
+    const resolved: ParsedProjectRow[] = [];
+    for (const r of sheet.rows) {
+      try {
+        const hit = existing.get(r.name);
+        const cur = hit ? curById.get(hit.id) : undefined;
+        // 项目导入后的有效区域：Excel 区域列 > 已有项目当前区域 > 默认甘肃电信；批次列（批次号 / 年份）按它来解释
+        const batchArea = r.area ?? cur?.area ?? DEFAULT_PROJECT_AREA;
+        let batchNo: number | null | undefined;
+        if (r.batchCell !== undefined) batchNo = r.batchCell === null ? null : validateBatchNo(batchArea, r.batchCell);
+        const { batchCell: _batchCell, ...rest } = r;
+        resolved.push({ ...rest, batchNo, batchArea });
+      } catch (e) {
+        errors.push({ row: r.row, message: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    const batchKeys = new Set<string>();
+    for (const r of resolved) if (r.contractNo && !contractByNo.has(r.contractNo)) batchKeys.add(`${r.batchArea}\u0000${r.batchNo ?? UNBATCHED_NO}`);
+    const batchRows =
+      batchKeys.size === 0
+        ? []
+        : await db.all<{ area: ProjectArea; batchNo: number; sealedAt: string | null }>(
+            `SELECT area, batch_no AS "batchNo", sealed_at AS "sealedAt" FROM batch
+             WHERE archived = 0 AND (area, batch_no) IN (SELECT * FROM unnest(?::text[], ?::int[]))`,
+            [...batchKeys].map((k) => k.split('\u0000')[0]),
+            [...batchKeys].map((k) => Number(k.split('\u0000')[1]))
+          );
+    const batchByKey = new Map(batchRows.map((b) => [`${b.area}\u0000${b.batchNo}`, b]));
+
+    // 5) 逐行在内存里判断（规则与旧实现一致）。三类检查各自按行追加错误，最后统一按 Excel 行号排序
+    const newContractArea = new Map<string, { area: ProjectArea; row: number }>();
+    for (const r of resolved) {
+      const hit = existing.get(r.name);
+      const cur = hit ? curById.get(hit.id) : undefined;
+
+      // —— 「企信收到钱」只对已结算（已归入合同）的项目有意义 ——
+      const inContract = r.contractNo !== null ? r.contractNo !== '' : Boolean(cur?.contract_id);
+      if (!inContract) {
+        const posted = hit?.posted.includes('qx_received') ?? false;
+        const paid = posted ? true : r.shPaid !== null ? r.shPaid : cur ? cur.sh_paid === 1 : false;
+        if (paid) {
+          errors.push({
+            row: r.row,
+            message: `项目「${r.name}」没有合同编号（未结算），但「企信收到钱」为「是」：请先填写合同编号，或将「企信收到钱」改为「否」`
+          });
+        }
+      }
+
+      // —— 区域严格一致 ——
+      const area = r.area ?? cur?.area ?? DEFAULT_PROJECT_AREA;
+      const effectiveContractNo = r.contractNo !== null ? r.contractNo : cur?.contract_id ? cur.contract_no : '';
+      if (effectiveContractNo) {
+        const own = contractByNo.get(effectiveContractNo);
+        if (own) {
+          if (own.area !== area) {
+            errors.push({
+              row: r.row,
+              message: `项目「${r.name}」属于${area}，但合同「${effectiveContractNo}」属于${own.area}的批次：甘肃电信和安徽铁通的项目不能放在同一个合同里`
+            });
+          }
+        } else {
+          const prev = newContractArea.get(effectiveContractNo);
+          if (prev && prev.area !== area) {
+            errors.push({
+              row: r.row,
+              message: `合同「${effectiveContractNo}」下的项目区域不一致：第 ${prev.row} 行是${prev.area}，这一行是${area}`
+            });
+          } else {
+            if (!prev) newContractArea.set(effectiveContractNo, { area, row: r.row });
+            if (area === '安徽铁通' && r.batchNo == null) {
+              errors.push({ row: r.row, message: `安徽铁通的新合同「${effectiveContractNo}」必须填写批次（年份，如「2009年」）` });
+            }
+          }
+        }
+      }
+
+      // —— 不能触碰存档批次 ——
+      const reasons: string[] = [];
+      const ownBatch = hit ? ownBatchByProject.get(hit.id) : undefined;
+      if (ownBatch?.sealedAt) reasons.push(`该项目目前在已存档的「${batchTitleOf(ownBatch.area, ownBatch.batchNo)}」里`);
       if (r.contractNo) {
-        const c = await db.get<NonNullable<Hit>>(
-          `SELECT b.area AS area, b.batch_no AS "batchNo", b.sealed_at AS "sealedAt" FROM contract c
-           JOIN batch b ON b.id = c.batch_id WHERE c.contract_no = ? AND c.archived = 0`,
-          r.contractNo
-        );
+        const c = contractByNo.get(r.contractNo);
         if (c) {
           if (c.sealedAt) reasons.push(`合同编号「${r.contractNo}」属于已存档的「${batchTitleOf(c.area, c.batchNo)}」`);
         } else {
           // 新合同：落在 Excel 批次列指定的批次（没填 = 未分批）；该批次已存档则不能往里创建
           const no = r.batchNo ?? UNBATCHED_NO;
-          const target = await db.get<{ sealedAt: string | null }>(
-            'SELECT sealed_at AS "sealedAt" FROM batch WHERE area = ? AND batch_no = ? AND archived = 0',
-            r.batchArea, no
-          );
+          const target = batchByKey.get(`${r.batchArea}\u0000${no}`);
           if (target?.sealedAt) reasons.push(`新合同「${r.contractNo}」将创建在已存档的「${batchTitleOf(r.batchArea, no)}」里`);
         }
       }
@@ -814,88 +902,14 @@ export class ProjectService {
         errors.push({ row: r.row, message: `项目「${r.name}」涉及存档批次，不能导入：${reasons.join('；')}。请先在「存档」页取消存档` });
       }
     }
+    // 报告顺序：按 Excel 行号，同一行内保持检查的先后（稳定排序）
+    errors.sort((a, b) => a.row - b.row);
+    return { rows: resolved, errors, total: sheet.total };
   }
 
-  /**
-   * 区域严格一致：导入后项目的区域必须与其所在合同的批次区域相同（甘肃电信的批次只放甘肃电信项目，安徽铁通同理）。
-   * - 已存在的合同：以合同所属批次的区域为准，项目区域不一致按行报错；
-   * - 新合同：区域由该行决定（批次也建在该区域下）；同一个新合同下的项目若区域不一致，按行报错；
-   * - 安徽铁通的新合同必须写年份：批次列为空会落到「未分批」，而安徽铁通没有「未分批」。
-   * 注意：错误信息里的行号是 Excel 的行号。
-   */
-  private async checkAreaConsistency(db: Queryable, rows: ParsedProjectRow[], errors: ImportRowError[]): Promise<void> {
-    const existing = await this.existingByName(db, rows.map((r) => r.name));
-    const newContractArea = new Map<string, { area: ProjectArea; row: number }>();
-    for (const r of rows) {
-      const hit = existing.get(r.name);
-      const cur = hit
-        ? await db.get<{ area: ProjectArea; contract_no: string; contract_id: string | null }>(
-            'SELECT area, contract_no, contract_id FROM project WHERE id = ?',
-            hit.id
-          )
-        : undefined;
-      const area = r.area ?? cur?.area ?? DEFAULT_PROJECT_AREA;
-      // 导入后项目所属的合同编号：有合同编号列按单元格；没有则已有项目沿用原合同
-      const contractNo = r.contractNo !== null ? r.contractNo : (cur?.contract_id ? cur.contract_no : '');
-      if (!contractNo) continue;
-      const own = await db.get<{ area: ProjectArea }>(
-        'SELECT b.area AS area FROM contract c JOIN batch b ON b.id = c.batch_id WHERE c.contract_no = ? AND c.archived = 0',
-        contractNo
-      );
-      if (own) {
-        if (own.area !== area) {
-          errors.push({
-            row: r.row,
-            message: `项目「${r.name}」属于${area}，但合同「${contractNo}」属于${own.area}的批次：甘肃电信和安徽铁通的项目不能放在同一个合同里`
-          });
-        }
-        continue;
-      }
-      // 新合同
-      const prev = newContractArea.get(contractNo);
-      if (prev && prev.area !== area) {
-        errors.push({
-          row: r.row,
-          message: `合同「${contractNo}」下的项目区域不一致：第 ${prev.row} 行是${prev.area}，这一行是${area}`
-        });
-        continue;
-      }
-      if (!prev) newContractArea.set(contractNo, { area, row: r.row });
-      if (area === '安徽铁通' && r.batchNo == null) {
-        errors.push({ row: r.row, message: `安徽铁通的新合同「${contractNo}」必须填写批次（年份，如「2009年」）` });
-      }
-    }
-  }
-
-  /**
-   * 「企信收到钱」只对已结算（已归入合同）的项目有意义：导入后项目没有合同、却被标记为「是」时按行报错（预览与确认导入一致）。
-   * 按导入后的最终状态判断：
-   * - 有「合同编号」列按单元格（空 = 脱离合同）；没有该列则新增项目没有合同、已有项目沿用原归属；
-   * - 「企信收到钱」缺列：新增为否、已有沿用原值；已入账（有收入流水）的项目导入不会覆盖该标记，视为是；
-   * - 已入账的项目若被导入脱离合同，也属于「没有合同却已支付」，同样拒绝。
-   * 注意：错误信息里的行号是 Excel 的行号。
-   */
-  private async checkPaidNeedsContract(db: Queryable, rows: ParsedProjectRow[], errors: ImportRowError[]): Promise<void> {
-    if (rows.length === 0) return;
-    const existing = await this.existingByName(db, rows.map((r) => r.name));
-    for (const r of rows) {
-      const hit = existing.get(r.name);
-      const cur = hit
-        ? await db.get<{ contract_id: string | null; sh_paid: number }>('SELECT contract_id, sh_paid FROM project WHERE id = ?', hit.id)
-        : undefined;
-
-      const inContract = r.contractNo !== null ? r.contractNo !== '' : Boolean(cur?.contract_id);
-      if (inContract) continue;
-
-      const posted = hit?.posted.includes('qx_received') ?? false;
-      const paid = posted ? true : r.shPaid !== null ? r.shPaid : cur ? cur.sh_paid === 1 : false;
-      if (!paid) continue;
-
-      errors.push({
-        row: r.row,
-        message: `项目「${r.name}」没有合同编号（未结算），但「企信收到钱」为「是」：请先填写合同编号，或将「企信收到钱」改为「否」`
-      });
-    }
+  /** 读取并校验：不碰库的解析 + 批量查库校验（预览用；确认导入时两步分开，见 commit） */
+  private async parse(buffer: Buffer, db: Queryable = this.db): Promise<ParseOutcome> {
+    return this.validateAgainstDb(db, await this.readSheet(buffer));
   }
 
   /** 库中已存在（未归档）的项目：名称 -> id 及其已入账字段 */
@@ -926,14 +940,18 @@ export class ProjectService {
    * 并基于事务内的最新数据重新解析校验一遍（存档批次、区域、合同等规则），避免「校验通过 → 别人同时改了数据 → 仍按旧判断写入」。
    */
   async commit(buffer: Buffer, fileName: string): Promise<ProjectImportResult> {
-    const first = await this.parse(buffer);
+    // 1) 事务和锁之外：读取并解析 Excel（只耗 CPU，只做一次），再用当前库数据做一次快速校验——有错尽早失败，不占锁
+    const sheet = await this.readSheet(buffer);
+    const first = await this.validateAgainstDb(this.db, sheet);
     if (first.errors.length > 0) throw new AppError(`存在 ${first.errors.length} 行错误，请修正后重新导入`, 422, 'IMPORT_INVALID');
 
     const now = nowIso();
     return this.db.transaction(async (tx) => {
       // 项目导入整体串行：同一时刻只允许一个导入在写（导入是低频的批量操作，串行化的代价可忽略）
       await tx.run('SELECT pg_advisory_xact_lock(hashtext(?))', 'project-import');
-      const { rows, errors, total } = await this.parse(buffer, tx);
+      // 2) 锁内：只用固定条数的批量查询、基于事务内的最新数据重新校验（不再重复解析 Excel，也不逐行查库），
+      //    持锁时间与行数基本无关；校验与随后的写入在同一事务里，避免「校验通过 → 别人同时改了数据 → 仍按旧判断写入」
+      const { rows, errors, total } = await this.validateAgainstDb(tx, sheet);
       if (errors.length > 0) throw new AppError(`存在 ${errors.length} 行错误，请修正后重新导入`, 422, 'IMPORT_INVALID');
 
       let created = 0;

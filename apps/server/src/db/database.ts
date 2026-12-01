@@ -187,13 +187,49 @@ export interface OpenOptions {
   schema?: string;
 }
 
+/**
+ * 超时设置：数据库故障或锁等待时让请求快速失败（500），而不是无限挂起。
+ * - connectionTimeoutMillis：从连接池取连接 / 建立新连接的最长等待（数据库不可达时不必等 OS 的 TCP 超时）；
+ * - idleTimeoutMillis：空闲连接多久后回收；
+ * - statement_timeout：单条语句最长执行时间（业务查询都是毫秒级，导入等批量写也是分条执行）；
+ * - lock_timeout：等行锁 / 咨询锁的最长时间，避免一个卡住的事务把后面所有请求排成长队；
+ * - idle_in_transaction_session_timeout：事务开着却长时间不发语句（客户端崩溃 / 网络断开）时，由服务端终止它并释放锁。
+ * 都可用环境变量覆盖（毫秒）；设为 0 表示不限制。
+ */
+function envMs(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) throw new Error(`${name} 必须是非负整数（毫秒），当前值: ${JSON.stringify(raw)}`);
+  return n;
+}
+
+export function poolTimeouts() {
+  return {
+    connectionTimeoutMillis: envMs('FM_DB_CONNECT_TIMEOUT_MS', 10_000),
+    idleTimeoutMillis: envMs('FM_DB_IDLE_TIMEOUT_MS', 30_000),
+    statementTimeoutMs: envMs('FM_DB_STATEMENT_TIMEOUT_MS', 60_000),
+    lockTimeoutMs: envMs('FM_DB_LOCK_TIMEOUT_MS', 15_000),
+    idleInTxTimeoutMs: envMs('FM_DB_IDLE_IN_TX_TIMEOUT_MS', 60_000)
+  };
+}
+
 /** 只建立连接池，不做兼容性检查也不跑迁移（迁移测试用） */
 export function openRawDatabase(databaseUrl: string, opts: OpenOptions = {}): Db {
+  const t = poolTimeouts();
+  // 连接级参数通过 libpq 的 options 传给服务端：每条新连接都带上；指定 schema 时同时把 search_path 指过去
+  const serverOptions = [
+    ...(opts.schema ? [`-c search_path=${opts.schema}`] : []),
+    `-c statement_timeout=${t.statementTimeoutMs}`,
+    `-c lock_timeout=${t.lockTimeoutMs}`,
+    `-c idle_in_transaction_session_timeout=${t.idleInTxTimeoutMs}`
+  ].join(' ');
   const pool = new pg.Pool({
     connectionString: databaseUrl,
     max: opts.max ?? 10,
-    // 指定 schema 时，每条新连接都把 search_path 指过去，建表与查询都落在这个 schema 里
-    ...(opts.schema ? { options: `-c search_path=${opts.schema}` } : {})
+    connectionTimeoutMillis: t.connectionTimeoutMillis,
+    idleTimeoutMillis: t.idleTimeoutMillis,
+    options: serverOptions
   });
   // 空闲连接上的异步错误（例如数据库重启）不能让进程崩溃
   pool.on('error', (err) => console.error('[pg pool] 空闲连接出错:', err.message));
@@ -252,7 +288,12 @@ export async function runMigrations(db: Db): Promise<void> {
   // 咨询锁是会话级的，必须在同一条连接上加锁、迁移、解锁
   const client = await db.pool.connect();
   const q = queryableOf(client);
+  let broken = false; // 连接已损坏（如网络断开）时不能再归还给连接池
   try {
+    // 迁移是低频的一次性操作：放宽语句 / 锁等待超时（只影响这条连接）。
+    // 多实例同时启动时，后到者要等先到者迁移完才能拿到咨询锁，这个等待不应被业务级的 lock_timeout 打断
+    await client.query('SET statement_timeout = 0');
+    await client.query('SET lock_timeout = 0');
     await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
     await assertCompatible(q);
     await q.exec(`
@@ -276,15 +317,28 @@ export async function runMigrations(db: Db): Promise<void> {
         ]);
         await client.query('COMMIT');
       } catch (e) {
-        await client.query('ROLLBACK');
+        try {
+          await client.query('ROLLBACK');
+        } catch {
+          broken = true; // 回滚也失败说明连接已不可用：以迁移的原始错误为准
+        }
         throw e;
       }
     }
+  } catch (e) {
+    // 任何一步出错都不能让连接带着未结束的事务 / 咨询锁回到池里
+    if ((e as { code?: string }).code === undefined) broken = true;
+    throw e;
   } finally {
     try {
-      await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_LOCK_KEY]);
+      // 会话级咨询锁：连接若已损坏，服务端会在连接断开时自动释放，这里解锁失败可以忽略
+      if (!broken) await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_LOCK_KEY]);
+    } catch {
+      /* 连接已损坏，销毁即可 */
     } finally {
-      client.release();
+      // 这条连接上做过 SET statement_timeout = 0 / lock_timeout = 0（会话级），不能放回池里污染后续业务查询：
+      // 无论成功与否都销毁它（release(true)），连同会话级设置与咨询锁一起清掉
+      client.release(true);
     }
   }
 }

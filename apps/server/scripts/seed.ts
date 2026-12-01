@@ -21,7 +21,8 @@
 import pg from 'pg';
 import type { ActiveAccountType, CreateTransactionInput } from '@fm/shared';
 import { getDemoDatabaseUrl } from '../src/config';
-import { openDatabase } from '../src/db/database';
+import { openDatabase, redactUrl } from '../src/db/database';
+import { assertSafeSeedTarget } from './seedGuard';
 import { AccountService } from '../src/services/accountService';
 import { CategoryService } from '../src/services/categoryService';
 import { CounterpartyService } from '../src/services/counterpartyService';
@@ -192,19 +193,13 @@ function yuanToCents(r: ReturnType<typeof makeRng>, min: number, max: number): n
 async function main() {
   const opt = parseArgs(process.argv.slice(2));
 
-  // 安全：只允许写本机的、名字带 demo / test 的库；绝不碰真实开发库，更不能碰远程（生产）库
-  const target = new URL(opt.db);
-  const dbName = target.pathname.replace(/^\//, '');
-  if (!['127.0.0.1', 'localhost', '::1'].includes(target.hostname)) {
-    throw new Error(`拒绝写入远程数据库（${target.hostname}）。演示数据只能写入本机的演示库。`);
-  }
-  if (!/demo|test/i.test(dbName)) {
-    throw new Error(`拒绝写入数据库「${dbName}」：名称里没有 demo / test，可能是真实数据库。请使用默认的演示库，或用 --db 指定名称含 demo 的库。`);
-  }
+  // 安全：只允许写本机的、名字带 demo / test 的库；绝不碰真实开发库，更不能碰远程（生产）库。
+  // 之后一律用守卫返回的「干净连接串」连库（不含查询参数），保证检查的值就是 pg 实际连接的值
+  const { url: dbUrl, database: dbName } = assertSafeSeedTarget(opt.db);
 
   // 演示库不存在时先创建（库本身，不是表）；--reset 时清空整个 schema 后重建
-  await ensureDatabaseExists(opt.db);
-  const admin = new pg.Client({ connectionString: opt.db });
+  await ensureDatabaseExists(dbUrl);
+  const admin = new pg.Client({ connectionString: dbUrl });
   await admin.connect();
   try {
     const hasData = (await admin.query("SELECT to_regclass('public.account') AS t")).rows[0].t !== null;
@@ -221,7 +216,7 @@ async function main() {
   }
 
   const deviceId = 'seed';
-  const db = await openDatabase(opt.db);
+  const db = await openDatabase(dbUrl);
   const accounts = new AccountService(db, deviceId);
   const categories = new CategoryService(db, deviceId);
   const counterparties = new CounterpartyService(db, deviceId);
@@ -352,7 +347,7 @@ async function main() {
   // 汇总
   const list = await accounts.list();
   const all = await txs.list({ limit: 1 });
-  console.log(`\n演示库: ${opt.db}`);
+  console.log(`\n演示库: ${redactUrl(dbUrl)}`);
   console.log(`种子=${opt.seed}  时间跨度=${opt.months} 个月  流水=${all.total} 笔\n`);
   console.log('账户余额：');
   for (const a of list) console.log(`  ${a.name.padEnd(14, '　')} ${(a.balance / 100).toFixed(2).padStart(14)} 元`);

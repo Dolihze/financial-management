@@ -212,6 +212,35 @@ describe('并发：重复导入与撤销', () => {
     expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM counterparty WHERE name = '甲公司'").get()).toEqual({ n: 1 });
   });
 
+  it('两份不同的文件同时导入、都含同一个「新」往来单位：都成功，只创建一个往来单位（唯一冲突后复用，不是 500）', async () => {
+    const mk = async (note: string) => {
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('s');
+      ws.addRow(['日期', '类型', '金额', '账户', '分类', '往来单位', '备注']);
+      ws.addRow(['2026-03-01', '收入', 100, '入账户', '', '共用新公司', note]);
+      return Buffer.from(await wb.xlsx.writeBuffer());
+    };
+    const files = await Promise.all(['文件甲', '文件乙', '文件丙', '文件丁'].map(mk)); // 内容不同 -> 文件哈希不同 -> 不会被文件级咨询锁串行化
+    const rs = await Promise.all(files.map((f, i) => ctx.app.inject({ method: 'POST', url: '/api/imports/commit', ...multipart(f, `f${i}.xlsx`) })));
+    expect(statuses(rs)).toEqual([201, 201, 201, 201]);
+    expect(await sql(ctx.db, "SELECT COUNT(*) AS n FROM counterparty WHERE name = '共用新公司'").get()).toEqual({ n: 1 });
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 4 });
+    // 四笔流水都关联到了同一个往来单位
+    expect(await sql(ctx.db, 'SELECT COUNT(DISTINCT counterparty_id) AS n FROM tx').get()).toEqual({ n: 1 });
+  });
+
+  it('导入的往来单位名称被一个已删除（归档）的往来单位占用：409，整批不入库（不是 500）', async () => {
+    const cp = ((await post('/api/counterparties', { name: '已删除单位' })).json() as { id: string }).id;
+    expect((await ctx.app.inject({ method: 'DELETE', url: `/api/counterparties/${cp}` })).statusCode).toBe(200);
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('s');
+    ws.addRow(['日期', '类型', '金额', '账户', '分类', '往来单位', '备注']);
+    ws.addRow(['2026-03-01', '收入', 100, '入账户', '', '已删除单位', 'x']);
+    const res = await ctx.app.inject({ method: 'POST', url: '/api/imports/commit', ...multipart(Buffer.from(await wb.xlsx.writeBuffer())) });
+    expect([409, 422]).toContain(res.statusCode); // 解析阶段按行报错 422，或事务内兜底 409，都不能是 500
+    expect(await sql(ctx.db, 'SELECT COUNT(*) AS n FROM tx').get()).toEqual({ n: 0 });
+  });
+
   it('同一批导入同时撤销：恰好撤销一次，其余 409 ALREADY_REVERTED；只写一条撤销审计', async () => {
     const file = await txXlsx();
     const batch = (await ctx.app.inject({ method: 'POST', url: '/api/imports/commit', ...multipart(file) })).json() as { id: string };

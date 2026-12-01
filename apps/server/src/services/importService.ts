@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import ExcelJS from 'exceljs';
 import { toCents, type CreateTransactionInput, type ImportBatch, type ImportPreviewResult, type ImportRowError } from '@fm/shared';
-import type { Db, Queryable } from '../db/database';
+import { isUniqueViolation, type Db, type Queryable, type Tx } from '../db/database';
 import { raceWindow } from '../testing/hooks';
 import { AppError, newId, nowIso } from '../utils';
 import { writeAudit } from './audit';
@@ -209,11 +209,23 @@ export class ImportService {
   }
 
   /** 在导入事务内按名称取往来单位，没有就创建（与导入同一事务：整批回滚时新建的单位也一起回滚） */
-  private async findOrCreateCounterparty(tx: Queryable, name: string): Promise<string> {
-    const hit = await tx.get<{ id: string }>('SELECT id FROM counterparty WHERE name = ? AND archived = 0', name);
+  private async findOrCreateCounterparty(tx: Tx, name: string): Promise<string> {
+    const find = () => tx.get<{ id: string }>('SELECT id FROM counterparty WHERE name = ? AND archived = 0', name);
+    const hit = await find();
     if (hit) return hit.id;
+    await raceWindow(); // 测试用：已确认不存在、尚未创建
     const id = newId();
-    await tx.run('INSERT INTO counterparty (id,name,created_at) VALUES (?,?,?)', id, name, nowIso());
+    try {
+      // 保存点：唯一约束冲突只回滚这一条 INSERT，不会让整个导入事务被 PG 标记为已中止
+      await tx.transaction((sp) => sp.run('INSERT INTO counterparty (id,name,created_at) VALUES (?,?,?)', id, name, nowIso()));
+    } catch (e) {
+      if (!isUniqueViolation(e)) throw e;
+      // 另一个并发请求（如另一份导入）刚创建了同名往来单位：复用它
+      const raced = await find();
+      if (raced) return raced.id;
+      // 冲突但查不到可用记录：名称被一个已删除（归档）的往来单位占用，与 CounterpartyService 的规则一致，返回 409
+      throw new AppError(`往来单位「${name}」已被删除，名称不可复用，请换一个名称`, 409, 'DUPLICATE');
+    }
     await writeAudit(tx, this.deviceId, 'counterparty', id, 'create', { name });
     return id;
   }

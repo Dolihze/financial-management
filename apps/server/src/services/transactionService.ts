@@ -232,7 +232,8 @@ export class TransactionService {
       params.push(q.to);
     }
     if (q.keyword) {
-      where.push(`(t.summary LIKE ? ESCAPE '\\' OR t.counterparty LIKE ? ESCAPE '\\' OR t.note LIKE ? ESCAPE '\\')`);
+      // ILIKE：与迁移前（SQLite 的 LIKE 对 ASCII 不区分大小写）保持一致，搜 abc 能找到 ABC
+      where.push(`(t.summary ILIKE ? ESCAPE '\\' OR t.counterparty ILIKE ? ESCAPE '\\' OR t.note ILIKE ? ESCAPE '\\')`);
       // 关键字里的 % _ \ 是字面字符，不当通配符
       const like = `%${q.keyword.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
       params.push(like, like, like);

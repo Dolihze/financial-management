@@ -15,7 +15,6 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createConnection } from 'node:net';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 

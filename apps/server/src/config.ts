@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { validateJwtSecret } from './auth/tokens';
-import type { BlobStore } from './services/blobStore';
+import { S3BlobStore, type BlobStore, type S3BlobStoreOptions } from './services/blobStore';
 
 export interface AppConfig {
   host: string;
@@ -94,6 +94,59 @@ export function parseDatabaseUrl(raw: string | undefined): string {
   return url;
 }
 
+/** OSS 相关环境变量名（任意一个被设置就视为启用对象存储，此时必填项必须齐全） */
+const OSS_ENV_KEYS = [
+  'FM_OSS_BUCKET',
+  'FM_OSS_REGION',
+  'FM_OSS_ENDPOINT',
+  'FM_OSS_ACCESS_KEY_ID',
+  'FM_OSS_ACCESS_KEY_SECRET',
+  'FM_OSS_PREFIX',
+  'FM_OSS_FORCE_PATH_STYLE'
+] as const;
+
+/**
+ * 解析附件存储配置：
+ * - 所有 FM_OSS_* 都没设置 → 本地目录（开发 / 单机）；
+ * - 设置了任意一个 → 启用 OSS（S3 兼容），FM_OSS_BUCKET / FM_OSS_REGION / FM_OSS_ACCESS_KEY_ID /
+ *   FM_OSS_ACCESS_KEY_SECRET 缺一个就报错拒绝启动（不要因为漏配一半而悄悄退回本地磁盘）。
+ */
+export function parseBlobStoreEnv(env: NodeJS.ProcessEnv): { kind: 'local' } | { kind: 'oss'; options: S3BlobStoreOptions } {
+  const val = (k: string): string | undefined => {
+    const v = env[k]?.trim();
+    return v ? v : undefined;
+  };
+  if (!OSS_ENV_KEYS.some((k) => val(k) !== undefined)) return { kind: 'local' };
+
+  const required = ['FM_OSS_BUCKET', 'FM_OSS_REGION', 'FM_OSS_ACCESS_KEY_ID', 'FM_OSS_ACCESS_KEY_SECRET'] as const;
+  const missing = required.filter((k) => val(k) === undefined);
+  if (missing.length > 0) {
+    throw new Error(`对象存储配置不完整：缺少 ${missing.join('、')}。要使用 OSS 必须同时配置 bucket、region 和访问密钥；不使用请清除全部 FM_OSS_* 变量。`);
+  }
+  const endpoint = val('FM_OSS_ENDPOINT');
+  if (endpoint !== undefined && !/^https?:\/\//i.test(endpoint)) {
+    throw new Error('FM_OSS_ENDPOINT 必须以 http:// 或 https:// 开头（例如 https://oss-cn-hangzhou.aliyuncs.com）');
+  }
+  const pathStyle = val('FM_OSS_FORCE_PATH_STYLE');
+  if (pathStyle !== undefined && pathStyle !== '0' && pathStyle !== '1') {
+    throw new Error('FM_OSS_FORCE_PATH_STYLE 只能是 0 或 1');
+  }
+  const prefix = val('FM_OSS_PREFIX');
+  return {
+    kind: 'oss',
+    options: {
+      bucket: val('FM_OSS_BUCKET')!,
+      region: val('FM_OSS_REGION')!,
+      accessKeyId: val('FM_OSS_ACCESS_KEY_ID')!,
+      secretAccessKey: val('FM_OSS_ACCESS_KEY_SECRET')!,
+      // 阿里云 OSS 要求虚拟主机风格（默认）；MinIO 等本地联调才需要路径风格
+      forcePathStyle: pathStyle === '1',
+      ...(endpoint ? { endpoint } : {}),
+      ...(prefix ? { prefix } : {})
+    }
+  };
+}
+
 function bootstrapFromEnv(): { bootstrapAdmin?: { username: string; password: string } } {
   const username = process.env.FM_BOOTSTRAP_ADMIN_USER;
   const password = process.env.FM_BOOTSTRAP_ADMIN_PASSWORD;
@@ -101,6 +154,8 @@ function bootstrapFromEnv(): { bootstrapAdmin?: { username: string; password: st
 }
 
 export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
+  // 显式传入 blobStore / attachmentsDir 的调用方（测试等）不读取 OSS 环境变量
+  const storage = overrides.blobStore || overrides.attachmentsDir ? ({ kind: 'local' } as const) : parseBlobStoreEnv(process.env);
   return {
     // 开发默认只监听本机回环地址；上线部署（容器 / 云服务器）通过 FM_HOST=0.0.0.0 对外监听，并置于 HTTPS 反向代理之后
     host: process.env.FM_HOST ?? '127.0.0.1',
@@ -109,6 +164,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     jwtSecret: overrides.jwtSecret ?? validateJwtSecret(process.env.FM_JWT_SECRET), // 校验规则只在 auth/tokens.ts 一处
     ...bootstrapFromEnv(),
     secureCookie: process.env.FM_COOKIE_SECURE === '1',
+    ...(storage.kind === 'oss' ? { blobStore: new S3BlobStore(storage.options) } : {}),
     ...overrides
   };
 }

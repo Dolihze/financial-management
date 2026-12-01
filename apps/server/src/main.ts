@@ -33,6 +33,7 @@ async function main(): Promise<void> {
 
   await app.listen({ host: config.host, port: config.port });
   app.log.info(`数据库: ${redactUrl(config.databaseUrl)}`);
+  app.log.info(config.blobStore ? '附件存储: 对象存储（OSS / S3 兼容）' : '附件存储: 本地目录（多实例部署前必须改用对象存储）');
 }
 
 main().catch((err) => {

@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { validateJwtSecret } from './auth/tokens';
+import type { BlobStore } from './services/blobStore';
 
 export interface AppConfig {
   host: string;
@@ -20,9 +21,11 @@ export interface AppConfig {
   /** 刷新令牌 Cookie 是否带 Secure：HTTPS 部署必须为 true（FM_COOKIE_SECURE=1）；本机 http 开发为 false */
   secureCookie: boolean;
   /**
-   * 流水附件（图片/文件）的存放目录。缺省时用 defaultAttachmentsDir() 推导。
-   * 注意：这是本机文件系统目录，多实例部署前需要换成对象存储（见改造计划第三期）。
+   * 附件文件的存储实现（本地目录或 OSS 等对象存储）。显式传入时优先（测试注入用）；
+   * 否则由 buildApp 按 attachmentsDir / defaultAttachmentsDir() 创建本地目录存储。
    */
+  blobStore?: BlobStore;
+  /** 本地目录存储的目录。仅在没有 blobStore 时使用；多实例部署必须改用对象存储 */
   attachmentsDir?: string;
 }
 

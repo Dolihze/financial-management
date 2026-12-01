@@ -1,6 +1,4 @@
 import { createHash } from 'node:crypto';
-import { unlinkSync } from 'node:fs';
-import { join } from 'node:path';
 import {
   TRANSACTION_SUB_TYPES,
   TRANSACTION_TYPE_SUB_TYPES,
@@ -20,6 +18,7 @@ import { raceWindow } from '../testing/hooks';
 import { AppError, assertUpdated, assertVersion, newId, nowIso } from '../utils';
 import { toAttachment } from './attachmentService';
 import { writeAudit } from './audit';
+import type { BlobStore } from './blobStore';
 
 interface TxRow {
   id: string;
@@ -121,7 +120,7 @@ export class TransactionService {
   constructor(
     private readonly db: Db,
     /** 附件目录：删除流水时清理磁盘上的附件文件；不传则只删记录（导入/项目等内部使用的实例不需要） */
-    private readonly attachmentsDir?: string
+    private readonly store?: BlobStore
   ) {}
 
   /** 校验入参并展开分录；返回分录与往来单位名称快照（新增与编辑共用） */
@@ -414,17 +413,17 @@ export class TransactionService {
       await raceWindow(); // 测试用：检查已通过、尚未删除
       return this.removeWithinTx(tx, actor, id);
     });
-    this.deleteFiles(files);
+    await this.deleteFiles(files);
   }
 
-  /** 清理磁盘文件（事务提交后调用）；文件已不存在等情况忽略 */
-  deleteFiles(storedNames: string[]): void {
-    if (!this.attachmentsDir) return;
+  /** 清理存储里的文件（事务提交后调用）：尽力而为，失败只记日志，不影响已提交的删除结果 */
+  async deleteFiles(storedNames: string[]): Promise<void> {
+    if (!this.store) return;
     for (const f of storedNames) {
       try {
-        unlinkSync(join(this.attachmentsDir, f));
-      } catch {
-        /* ignore */
+        await this.store.delete(f);
+      } catch (e) {
+        console.error(`[attachments] 清理文件失败（已忽略，可稍后人工清理）: ${f}`, e);
       }
     }
   }

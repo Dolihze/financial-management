@@ -24,6 +24,7 @@ import { registerTransactionRoutes } from './routes/transactions';
 import { AccountService } from './services/accountService';
 import { AttachmentService } from './services/attachmentService';
 import { BatchService } from './services/batchService';
+import { LocalBlobStore } from './services/blobStore';
 import { CategoryService } from './services/categoryService';
 import { ContractService } from './services/contractService';
 import { CounterpartyService } from './services/counterpartyService';
@@ -65,19 +66,19 @@ export async function buildApp(
 ): Promise<BuiltApp> {
   const ownsDb = !opts.db;
   const db = opts.db ?? (await openDatabase(config.databaseUrl));
-  const attachmentsDir = config.attachmentsDir ?? defaultAttachmentsDir();
+  const store = config.blobStore ?? new LocalBlobStore(config.attachmentsDir ?? defaultAttachmentsDir());
   const services: Services = {
     auth: new AuthService(db, parseJwtSecret(config.jwtSecret)),
     accounts: new AccountService(db),
-    attachments: new AttachmentService(db, attachmentsDir),
+    attachments: new AttachmentService(db, store),
     batches: new BatchService(db),
     categories: new CategoryService(db),
     contracts: new ContractService(db),
     counterparties: new CounterpartyService(db),
-    transactions: new TransactionService(db, attachmentsDir),
-    imports: new ImportService(db, attachmentsDir),
+    transactions: new TransactionService(db, store),
+    imports: new ImportService(db, store),
     overview: new OverviewService(db),
-    projects: new ProjectService(db, attachmentsDir),
+    projects: new ProjectService(db, store),
     regions: new RegionService(db)
   };
   await services.categories.seedDefaults();

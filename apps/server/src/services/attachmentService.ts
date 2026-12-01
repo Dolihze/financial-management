@@ -1,10 +1,10 @@
-import { createReadStream, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { extname, join } from 'node:path';
+import { extname } from 'node:path';
 import type { BatchAttachment, TransactionAttachment } from '@fm/shared';
 import type { Actor } from '../auth/actor';
 import type { Db } from '../db/database';
 import { AppError, newId, nowIso } from '../utils';
 import { writeAudit } from './audit';
+import type { BlobStore } from './blobStore';
 import { assertBatchWritable } from './sealGuard';
 
 /** 单个附件大小上限（与全局 multipart 的 fileSize 限制一致） */
@@ -76,12 +76,8 @@ export function sanitizeFileName(raw: string): string {
 export class AttachmentService {
   constructor(
     private readonly db: Db,
-    private readonly dir: string
+    private readonly store: BlobStore
   ) {}
-
-  private pathOf(storedName: string): string {
-    return join(this.dir, storedName);
-  }
 
   private async assertTxExists(txId: string): Promise<void> {
     if (!(await this.db.get('SELECT 1 AS x FROM tx WHERE id = ?', txId))) throw new AppError('交易不存在', 404, 'NOT_FOUND');
@@ -97,7 +93,7 @@ export class AttachmentService {
   }
 
   /**
-   * 给流水添加一个附件：先把文件落盘，再在事务里写元数据与审计；元数据写失败时删除刚落盘的文件，
+   * 给流水添加一个附件：先把文件写入存储，再在事务里写元数据与审计；元数据写失败时删除刚写入的文件，
    * 保证不会留下「库里有记录但没有文件」的坏数据。
    */
   async add(actor: Actor, txId: string, file: { fileName: string; mimeType: string; data: Buffer }): Promise<TransactionAttachment> {
@@ -116,8 +112,7 @@ export class AttachmentService {
     const storedName = `${id}${safeExt(fileName)}`;
     const mimeType = file.mimeType || 'application/octet-stream';
 
-    mkdirSync(this.dir, { recursive: true });
-    writeFileSync(this.pathOf(storedName), file.data);
+    await this.store.put(storedName, file.data, mimeType);
     try {
       await this.db.transaction(async (tx) => {
         await tx.run(
@@ -128,11 +123,7 @@ export class AttachmentService {
         await writeAudit(tx, actor, 'tx', txId, 'attach', { attachmentId: id, fileName, size: file.data.length });
       });
     } catch (e) {
-      try {
-        unlinkSync(this.pathOf(storedName));
-      } catch {
-        /* 清理失败不掩盖原始错误 */
-      }
+      await this.store.delete(storedName).catch(() => undefined); // 清理失败不掩盖原始错误
       throw e;
     }
     return this.get(id);
@@ -145,7 +136,7 @@ export class AttachmentService {
   }
 
   /**
-   * 「删除」流水文件 = 软删除（与批次文件一致）：只标记 deleted_at 并写审计，记录与磁盘文件保留。
+   * 「删除」流水文件 = 软删除（与批次文件一致）：只标记 deleted_at 并写审计，记录与存储里的文件保留。
    * 之后列表、下载都不再返回它，也不占用「最多 20 个」的名额。整笔流水被删除时才会连文件一并清理。
    */
   async remove(actor: Actor, id: string): Promise<TransactionAttachment> {
@@ -161,12 +152,11 @@ export class AttachmentService {
   async open(id: string): Promise<{ meta: TransactionAttachment; stream: NodeJS.ReadableStream; inline: boolean }> {
     const row = await this.db.get<AttachmentRow>('SELECT * FROM tx_attachment WHERE id = ? AND deleted_at IS NULL', id);
     if (!row) throw new AppError('文件不存在', 404, 'NOT_FOUND');
-    const path = this.pathOf(row.stored_name);
-    if (!existsSync(path)) throw new AppError('文件已丢失（磁盘上找不到该文件）', 404, 'FILE_MISSING');
-    return { meta: toAttachment(row), stream: createReadStream(path), inline: INLINE_MIME.test(row.mime_type) };
+    const { stream } = await this.store.get(row.stored_name);
+    return { meta: toAttachment(row), stream, inline: INLINE_MIME.test(row.mime_type) };
   }
 
-  // ---------- 批次的相关文件（batch_attachment），与流水附件共用同一个磁盘目录 ----------
+  // ---------- 批次的相关文件（batch_attachment），与流水附件共用同一个存储（BlobStore） ----------
 
   private async assertBatchExists(batchId: string): Promise<void> {
     if (!(await this.db.get('SELECT 1 AS x FROM batch WHERE id = ?', batchId))) throw new AppError('批次不存在', 404, 'NOT_FOUND');
@@ -181,7 +171,7 @@ export class AttachmentService {
     return rows.map(toBatchAttachment);
   }
 
-  /** 给批次添加一个附件：落盘与事务/回滚策略同 add() */
+  /** 给批次添加一个附件：存储写入与事务/回滚策略同 add() */
   async addToBatch(actor: Actor, batchId: string, file: { fileName: string; mimeType: string; data: Buffer }): Promise<BatchAttachment> {
     await this.assertBatchExists(batchId);
     await assertBatchWritable(this.db, batchId); // 存档批次不能再上传文件
@@ -201,8 +191,7 @@ export class AttachmentService {
     const storedName = `${id}${safeExt(fileName)}`;
     const mimeType = file.mimeType || 'application/octet-stream';
 
-    mkdirSync(this.dir, { recursive: true });
-    writeFileSync(this.pathOf(storedName), file.data);
+    await this.store.put(storedName, file.data, mimeType);
     try {
       await this.db.transaction(async (tx) => {
         // 事务内重新检查存档状态并锁住批次行：避免「检查通过 → 别人同时存档 → 仍写入」的竞态
@@ -216,11 +205,7 @@ export class AttachmentService {
         await writeAudit(tx, actor, 'batch', batchId, 'attach', { attachmentId: id, fileName, size: file.data.length });
       });
     } catch (e) {
-      try {
-        unlinkSync(this.pathOf(storedName));
-      } catch {
-        /* 清理失败不掩盖原始错误 */
-      }
+      await this.store.delete(storedName).catch(() => undefined); // 清理失败不掩盖原始错误
       throw e;
     }
     return this.getBatchAttachment(id);
@@ -233,7 +218,7 @@ export class AttachmentService {
   }
 
   /**
-   * 「删除」批次文件 = 软删除：只标记 deleted_at 并写审计，记录与磁盘文件都保留（不物理删除财务数据）。
+   * 「删除」批次文件 = 软删除：只标记 deleted_at 并写审计，记录与存储里的文件都保留（不物理删除财务数据）。
    * 之后列表、下载都不再返回它，也不占用「最多 20 个」的名额。
    */
   async removeBatchAttachment(actor: Actor, id: string): Promise<BatchAttachment> {
@@ -254,8 +239,7 @@ export class AttachmentService {
   async openBatchAttachment(id: string): Promise<{ meta: BatchAttachment; stream: NodeJS.ReadableStream; inline: boolean }> {
     const row = await this.db.get<BatchAttachmentRow>('SELECT * FROM batch_attachment WHERE id = ? AND deleted_at IS NULL', id);
     if (!row) throw new AppError('文件不存在', 404, 'NOT_FOUND');
-    const path = this.pathOf(row.stored_name);
-    if (!existsSync(path)) throw new AppError('文件已丢失（磁盘上找不到该文件）', 404, 'FILE_MISSING');
-    return { meta: toBatchAttachment(row), stream: createReadStream(path), inline: INLINE_MIME.test(row.mime_type) };
+    const { stream } = await this.store.get(row.stored_name);
+    return { meta: toBatchAttachment(row), stream, inline: INLINE_MIME.test(row.mime_type) };
   }
 }

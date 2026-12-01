@@ -6,6 +6,7 @@ import { isUniqueViolation, type Db, type Queryable, type Tx } from '../db/datab
 import { raceWindow } from '../testing/hooks';
 import { AppError, newId, nowIso } from '../utils';
 import { writeAudit } from './audit';
+import type { BlobStore } from './blobStore';
 import { CategoryService } from './categoryService';
 import { CounterpartyService } from './counterpartyService';
 import { makeFingerprint, TransactionService } from './transactionService';
@@ -60,9 +61,9 @@ export class ImportService {
 
   constructor(
     private readonly db: Db,
-    attachmentsDir?: string
+    store?: BlobStore
   ) {
-    this.txService = new TransactionService(db, attachmentsDir);
+    this.txService = new TransactionService(db, store);
     this.categories = new CategoryService(db);
     this.counterparties = new CounterpartyService(db);
   }
@@ -246,7 +247,7 @@ export class ImportService {
       await writeAudit(tx, actor, 'import_batch', batchId, 'revert', { deleted: ids.length });
       return collected;
     });
-    this.txService.deleteFiles(files);
+    await this.txService.deleteFiles(files);
     return this.getBatch(batchId);
   }
 

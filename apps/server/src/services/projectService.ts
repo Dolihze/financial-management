@@ -20,6 +20,7 @@ import { isUniqueViolation, type Db, type Queryable, type Tx } from '../db/datab
 import { raceWindow } from '../testing/hooks';
 import { AppError, assertUpdated, assertVersion, newId, nowIso } from '../utils';
 import { writeAudit } from './audit';
+import type { BlobStore } from './blobStore';
 import { MAX_BATCH_NO, UNBATCHED_NO } from './batchService';
 import { batchTitleOf, MAX_BATCH_YEAR, MIN_BATCH_YEAR } from '@fm/shared';
 import { PROJECT_INCOME_CATEGORY_NAME } from './categoryService';
@@ -212,9 +213,9 @@ export class ProjectService {
 
   constructor(
     private readonly db: Db,
-    attachmentsDir?: string
+    store?: BlobStore
   ) {
-    this.txService = new TransactionService(db, attachmentsDir);
+    this.txService = new TransactionService(db, store);
   }
 
   /** 入账流水的内置分类 id；分类不存在（极端情况，如被手工改库）返回 null，入账仍可进行但不带分类 */
@@ -430,7 +431,7 @@ export class ProjectService {
       await raceWindow(); // 测试用：拿到项目行锁（或没拿到锁时）之后、读取状态之前，放大并发窗口
       return this.updateWithinTx(tx, actor, id, input);
     });
-    this.txService.deleteFiles(revertedFiles); // 事务提交后清理被删流水的附件文件
+    await this.txService.deleteFiles(revertedFiles); // 事务提交后清理被删流水的附件文件
     return this.get(id);
   }
 

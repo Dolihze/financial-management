@@ -70,6 +70,8 @@ const FLOW_FLAGS: Array<{ column: 'sh_paid' | 'paid_subcontractor' | 'paid_chen_
   { column: 'paid_subcontractor', label: '支付下家' },
   { column: 'paid_chen_pei', label: '支付陈沛' }
 ];
+/** 安徽铁通不使用支付下家 / 支付陈沛：存档只看「企信收到钱」（sh_paid） */
+const flowFlagsOf = (area: ProjectArea) => (area === '安徽铁通' ? FLOW_FLAGS.slice(0, 1) : FLOW_FLAGS);
 /** 错误信息里最多列出的未走完项目数 */
 const MAX_LISTED = 5;
 
@@ -79,7 +81,7 @@ const MAX_LISTED = 5;
  * - 「删除」= 归档，不物理删除；只有批次下没有任何（未归档）合同时才能删除，避免合同失去归属。
  * - 0 号「未分批」兜底批次：不能改号、不能删除，但可以改备注。
  * - 存档（sealed_at 有值）：手动挑选批次进入存档，存档时再校验一次——批次下每个项目的
- *   「上海院已支付 / 支付下家 / 支付陈沛」都必须为是，否则整体拒绝。存档批次整批只读（批次、合同、项目、文件
+ *   「上海院已支付 / 支付下家 / 支付陈沛」都必须为是（安徽铁通不使用后两项，只要求「企信收到钱」= 上海院已支付为是），否则整体拒绝。存档批次整批只读（批次、合同、项目、文件
  *   都不能再改，见 sealGuard.ts），要改必须先取消存档。空批次（没有项目）可以存档。
  */
 export class BatchService {
@@ -214,21 +216,26 @@ export class BatchService {
     return cur;
   }
 
-  /** 批次下还没走完流程的项目（上海院已支付 / 支付下家 / 支付陈沛 任一不为是） */
-  private unfinishedOf(batchId: string): Array<{ name: string; contractNo: string; missing: string[] }> {
+  /**
+   * 批次下还没走完流程的项目。
+   * 甘肃电信：上海院已支付 / 支付下家 / 支付陈沛 任一不为是；
+   * 安徽铁通：不使用支付下家 / 支付陈沛，只看「企信收到钱」（sh_paid）是否为是。
+   */
+  private unfinishedOf(batchId: string, area: ProjectArea): Array<{ name: string; contractNo: string; missing: string[] }> {
+    const flags = flowFlagsOf(area);
     const rows = this.db
       .prepare(
         `SELECT p.name, c.contract_no AS contractNo, p.sh_paid, p.paid_subcontractor, p.paid_chen_pei
          FROM project p JOIN contract c ON c.id = p.contract_id
          WHERE c.batch_id = ? AND c.archived = 0 AND p.archived = 0
-           AND (p.sh_paid = 0 OR p.paid_subcontractor = 0 OR p.paid_chen_pei = 0)
+           AND (${flags.map((f) => `p.${f.column} = 0`).join(' OR ')})
          ORDER BY c.contract_no, p.created_at, p.rowid`
       )
       .all(batchId) as Array<{ name: string; contractNo: string; sh_paid: number; paid_subcontractor: number; paid_chen_pei: number }>;
     return rows.map((r) => ({
       name: r.name,
       contractNo: r.contractNo,
-      missing: FLOW_FLAGS.filter((f) => r[f.column] !== 1).map((f) => f.label)
+      missing: flags.filter((f) => r[f.column] !== 1).map((f) => f.label)
     }));
   }
 
@@ -250,7 +257,7 @@ export class BatchService {
           problems.push(`「${title}」已经是存档状态`);
           continue;
         }
-        const unfinished = this.unfinishedOf(id);
+        const unfinished = this.unfinishedOf(id, b.area);
         if (unfinished.length > 0) {
           const shown = unfinished
             .slice(0, MAX_LISTED)
@@ -263,7 +270,11 @@ export class BatchService {
         targets.push(b);
       }
       if (problems.length > 0) {
-        throw new AppError(`不能存档：${problems.join('。')}。上海院已支付、支付下家、支付陈沛必须全部为「是」才能存档`, 409, 'BATCH_NOT_FINISHED');
+        throw new AppError(
+          `不能存档：${problems.join('。')}。甘肃电信需上海院已支付、支付下家、支付陈沛全部为「是」，安徽铁通需企信收到钱为「是」才能存档`,
+          409,
+          'BATCH_NOT_FINISHED'
+        );
       }
       const mark = this.db.prepare('UPDATE batch SET sealed_at = ?, updated_at = ? WHERE id = ?');
       for (const b of targets) {

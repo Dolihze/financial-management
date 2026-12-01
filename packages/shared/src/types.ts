@@ -393,7 +393,7 @@ export interface Batch extends BatchTotals {
 
 /**
  * 存档批次请求：手动挑选若干批次一起存档。存档时再校验一次：批次下所有项目的
- * 「上海院已支付 / 支付下家 / 支付陈沛」必须全部为是，任一批次不满足则整体拒绝、都不存档。
+ * 「上海院已支付 / 支付下家 / 支付陈沛」必须全部为是（安徽铁通批次只要求「上海院已支付」为是），任一批次不满足则整体拒绝、都不存档。
  */
 export interface SealBatchesInput {
   batchIds: string[];

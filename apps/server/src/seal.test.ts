@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp, type BuiltApp } from './app';
 
 /**
- * 批次存档：手动挑选批次进入存档，存档时校验批次下所有项目「上海院已支付 / 支付下家 / 支付陈沛」全为是；
+ * 批次存档：手动挑选批次进入存档，存档时校验批次下所有项目「上海院已支付 / 支付下家 / 支付陈沛」全为是（安徽铁通只要求上海院已支付 = 企信收到钱）；
  * 存档批次整批只读（批次、合同、项目、文件、Excel 导入），取消存档后恢复可编辑。
  */
 let ctx: BuiltApp;
@@ -176,6 +176,61 @@ describe('存档：挑选批次 + 校验', () => {
     const again = await post('/api/batches/seal', { batchIds: [b.batchId] });
     expect(again.statusCode).toBe(409);
     expect(again.json().message).toContain('已经是存档状态');
+  });
+
+  /** 安徽铁通：建一个年份批次 + 合同 + 项目；shFlags 为每个项目的「企信收到钱」是否为是（支付下家 / 支付陈沛恒为否） */
+  async function seedAnhui(year: number, shFlags: boolean[]) {
+    const batchId = ((await post('/api/batches', { batchNo: year, area: '安徽铁通' })).json() as { id: string }).id;
+    const projectIds: string[] = [];
+    for (const [i] of shFlags.entries()) {
+      const res = await post('/api/projects', { area: '安徽铁通', region: '合肥', name: `安徽${year}-${i + 1}`, contractPrice: 1000, qxReceived: 800, qxSubcontractFee: 0, chenPei: 0, qxProfit: 0 });
+      expect(res.statusCode, JSON.stringify(res.json())).toBe(201);
+      projectIds.push((res.json() as { id: string }).id);
+    }
+    const contract = await post('/api/contracts', { batchId, contractNo: `AH-${year}`, projects: projectIds.map((projectId) => ({ projectId, contractPrice: 1000 })) });
+    expect(contract.statusCode, JSON.stringify(contract.json())).toBe(201);
+    for (const [i, sh] of shFlags.entries()) {
+      const p = await get(`/api/projects/${projectIds[i]}`);
+      const res = await patch(`/api/projects/${projectIds[i]}`, { ...p, shPaid: sh, postingAccountId: accountId, postingDate: '2026-03-15' });
+      expect(res.statusCode, JSON.stringify(res.json())).toBe(200);
+    }
+    return { batchId, projectIds };
+  }
+
+  it('安徽铁通：只要「企信收到钱」为是即可存档，不要求支付下家 / 支付陈沛', async () => {
+    const b = await seedAnhui(2025, [true, true]);
+    for (const id of b.projectIds) {
+      expect(await get(`/api/projects/${id}`)).toMatchObject({ shPaid: true, paidSubcontractor: false, paidChenPei: false });
+    }
+    const res = await post('/api/batches/seal', { batchIds: [b.batchId] });
+    expect(res.statusCode, JSON.stringify(res.json())).toBe(200);
+    expect(res.json()[0].sealedAt).toEqual(expect.any(String));
+  });
+
+  it('安徽铁通：有项目企信收到钱为否 -> 409，只提示缺「企信收到钱」（上海院已支付），不提支付下家 / 支付陈沛', async () => {
+    const b = await seedAnhui(2026, [true, false]);
+    const res = await post('/api/batches/seal', { batchIds: [b.batchId] });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ code: 'BATCH_NOT_FINISHED' });
+    const msg = res.json().message as string;
+    expect(msg).toContain('2026 年');
+    expect(msg).toContain('1 个项目');
+    expect(msg).toContain('安徽2026-2');
+    expect(msg).not.toContain('安徽2026-1');
+    expect(msg).toMatch(/安徽2026-2.*未完成：上海院已支付）/);
+    expect(msg).not.toMatch(/未完成：[^）]*支付下家/);
+    expect(msg).not.toMatch(/未完成：[^）]*支付陈沛/);
+    expect(await sealed(true)).toEqual([]);
+  });
+
+  it('同时挑选甘肃电信与安徽铁通批次：各按各自规则校验', async () => {
+    const gs = await seed(40, [[true, true, false]]); // 甘肃缺支付陈沛 -> 不满足
+    const ah = await seedAnhui(2027, [true]); // 安徽满足
+    const res = await post('/api/batches/seal', { batchIds: [gs.batchId, ah.batchId] });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().message).toContain('第 40 批');
+    expect(res.json().message).not.toContain('2027 年');
+    expect(await sealed(true)).toEqual([]);
   });
 });
 

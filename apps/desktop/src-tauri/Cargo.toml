@@ -14,19 +14,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 # devtools：发布版也允许 F12 / 右键「检查」/ Ctrl+Shift+I 打开前端开发者工具（debug 版本来就可用）
 tauri = { version = "2", features = ["devtools"] }
-tauri-plugin-shell = "2"
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-
-# Windows Job Object：保证主进程以任何方式退出时，系统都会一并终止 sidecar 后端
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_System_JobObjects",
-    "Win32_System_Threading",
-] }
 
 [features]
 # 发布构建：把前端静态资源内嵌进 exe，并改用自定义协议加载（而不是 devUrl）。

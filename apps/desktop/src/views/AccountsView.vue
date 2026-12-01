@@ -4,7 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { computed, reactive, ref } from 'vue';
 import { api } from '@/api';
 import { useBaseStore } from '@/stores/base';
-import { errorMessage, formatMoney, fromCents, toCents } from '@/utils/format';
+import { reportError, formatMoney, fromCents, toCents } from '@/utils/format';
 
 const base = useBaseStore();
 const dialog = ref(false);
@@ -16,15 +16,18 @@ const canSubmit = computed(
 
 /** 正在编辑的账户 id；为空表示新增 */
 const editingId = ref<string | null>(null);
+const editingVersion = ref(0);
 
 function openDialog() {
   editingId.value = null;
+  editingVersion.value = 0;
   Object.assign(form, { type: 'bank', name: '', bankName: '', accountNo: '', opening: '0', note: '' });
   dialog.value = true;
 }
 
 function openEdit(row: Account) {
   editingId.value = row.id;
+  editingVersion.value = row.version; // 乐观锁：保存时带上打开时的版本号
   Object.assign(form, {
     // 历史遗留类型（现金等）不在可选项内，编辑时按银行账户处理
     type: (ACCOUNT_TYPES as readonly string[]).includes(row.type) ? row.type : 'bank',
@@ -46,7 +49,7 @@ async function submit() {
       note: form.note
     };
     if (editingId.value) {
-      await api.accounts.update(editingId.value, body); // 期初余额不可修改，不提交
+      await api.accounts.update(editingId.value, { ...body, version: editingVersion.value }); // 期初余额不可修改，不提交
     } else {
       await api.accounts.create({ ...body, openingBalance: toCents(form.opening || '0') });
     }
@@ -54,18 +57,18 @@ async function submit() {
     await base.loadAccounts();
     ElMessage.success(editingId.value ? '账户已保存' : '账户已创建');
   } catch (e) {
-    ElMessage.error(errorMessage(e));
+    await reportError(e, async () => { dialog.value = false; await base.loadAccounts(); });
   }
 }
 
-async function archive(id: string, name: string) {
+async function archive(id: string, name: string, version: number) {
   try {
     await ElMessageBox.confirm(`确认归档账户「${name}」？归档后不能再记账（仅余额为 0 的账户可归档）。`, '归档账户', { type: 'warning' });
-    await api.accounts.archive(id);
+    await api.accounts.archive(id, version);
     await base.loadAccounts();
     ElMessage.success('已归档');
   } catch (e) {
-    if (e !== 'cancel') ElMessage.error(errorMessage(e));
+    if (e !== 'cancel') await reportError(e, () => base.loadAccounts());
   }
 }
 </script>
@@ -100,7 +103,7 @@ async function archive(id: string, name: string) {
       <el-table-column label="操作" width="130">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-          <el-button link type="danger" @click="archive(row.id, row.name)">归档</el-button>
+          <el-button link type="danger" @click="archive(row.id, row.name, row.version)">归档</el-button>
         </template>
       </el-table-column>
     </el-table>

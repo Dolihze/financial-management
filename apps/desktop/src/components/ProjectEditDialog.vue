@@ -8,7 +8,7 @@ import {
 } from '@fm/shared';
 import { ElDatePicker, ElMessage, ElMessageBox, ElOption, ElSelect, type FormInstance, type FormRules } from 'element-plus';
 import { computed, h, reactive, ref, watch } from 'vue';
-import { api } from '@/api';
+import { api, isVersionConflict } from '@/api';
 import FormulaDialog from '@/components/FormulaDialog.vue';
 import YesNoRadio from '@/components/YesNoRadio.vue';
 import { useBaseStore } from '@/stores/base';
@@ -396,6 +396,8 @@ async function save() {
   saving.value = true;
   try {
     project.value = await api.projects.update(id.value, {
+      // 乐观锁：本弹窗打开时加载的项目 version；别人先改过则后端返回 409 VERSION_CONFLICT
+      version: project.value!.version,
       // 未归入合同的项目不能在这里选合同（下拉禁用），所以不带 contractId
       ...(form.contractId ? { contractId: form.contractId } : {}),
       // 不传 area：区域不在这里改，保持项目原区域（项目属于哪个区域由它所在的菜单决定）
@@ -441,6 +443,11 @@ async function save() {
     emit('saved');
   } catch (e) {
     ElMessage.error(errorMessage(e));
+    if (isVersionConflict(e)) {
+      // 别人已改过这个项目：当前表单基于过期数据，不能原样再提交（会再次冲突）。关闭弹窗并让列表刷新，用户重新打开即可基于最新数据编辑
+      visible.value = false;
+      emit('saved');
+    }
   } finally {
     saving.value = false;
   }

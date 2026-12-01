@@ -25,6 +25,9 @@ const EXIT_INCOMPATIBLE_DB: i32 = 78;
 /// 迁移到 PostgreSQL 后后端不再有本机数据库文件；多用户上线后桌面端会改为直接连接远程服务器，不再随包启动后端
 /// （改造计划第四期），这里只是过渡期保持发布版可单机自测。
 const DATABASE_URL_ENV: &str = "FM_DATABASE_URL";
+/// 发布版 sidecar 需要的认证配置（过渡期同样由环境变量提供，原样转给后端；第四期桌面端改连远程服务器后移除）：
+/// JWT 签名密钥（至少 32 字节），以及首个管理员账号（仅在用户表为空时创建一次）。
+const AUTH_PASSTHROUGH_ENVS: [&str; 3] = ["FM_JWT_SECRET", "FM_BOOTSTRAP_ADMIN_USER", "FM_BOOTSTRAP_ADMIN_PASSWORD"];
 /// 等待后端就绪的最长时间（首次启动要建立数据库连接并执行迁移，留足余量）
 const BACKEND_READY_TIMEOUT: Duration = Duration::from_secs(60);
 /// 前端据此事件得知后端状态，payload 为 bool（true=就绪，false=超时）
@@ -488,6 +491,13 @@ fn spawn_release_backend(app: &tauri::AppHandle, port: u16) -> Result<(), Box<dy
         .env(BACKEND_PORT_ENV, port.to_string())
         // 关闭窗口时 stdin 被关闭，后端据此自行退出，与 Job Object 形成双重保障
         .env("FM_EXIT_ON_STDIN_CLOSE", "1");
+    // 认证相关环境变量：有就原样转给后端（密钥缺失时后端会拒绝启动，并把原因写进日志）
+    let mut command = command;
+    for key in AUTH_PASSTHROUGH_ENVS {
+        if let Ok(v) = std::env::var(key) {
+            command = command.env(key, v);
+        }
+    }
 
     log_line(app, &format!("正在启动 Node 后端 (端口 {port})..."));
     let (mut rx, child) = command.spawn().map_err(|e| format!("创建后端进程失败: {e}"))?;

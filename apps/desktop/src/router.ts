@@ -9,6 +9,8 @@ const DEFAULT_AREA_KEY = PROJECT_AREA_KEYS['甘肃电信'];
 export const router = createRouter({
   history: createWebHashHistory(),
   routes: [
+    // 登录页：不需要登录；其余页面都要登录（见下方 beforeEach 守卫），用户管理 / 审计日志另外要求 user:manage 权限
+    { path: '/login', name: 'login', component: () => import('@/views/LoginView.vue'), meta: { title: '登录', public: true } },
     { path: '/', redirect: '/overview' },
     { path: '/overview', name: 'overview', component: () => import('@/views/OverviewView.vue'), meta: { title: '总览' } },
     // 「项目管理」是三级菜单：区域（甘肃电信 / 安徽铁通）→ 正在结算中 / 未结算项目 / 存档。
@@ -82,7 +84,26 @@ export const router = createRouter({
     { path: '/settings', redirect: '/settings/accounts' },
     { path: '/settings/accounts', name: 'accounts', component: () => import('@/views/AccountsView.vue'), meta: { title: '账户管理' } },
     { path: '/settings/regions', name: 'regions', component: () => import('@/views/RegionsView.vue'), meta: { title: '区域管理' } },
+    { path: '/settings/users', name: 'users', component: () => import('@/views/UsersView.vue'), meta: { title: '用户管理', permission: 'user:manage' } },
+    { path: '/settings/audit', name: 'audit', component: () => import('@/views/AuditView.vue'), meta: { title: '操作日志', permission: 'user:manage' } },
     // 兼容旧路径
     { path: '/accounts', redirect: '/settings/accounts' }
   ]
+});
+
+/**
+ * 登录守卫：
+ * - 未登录访问任何非 public 页面 -> 跳到 /login（记住原目标，登录后回来）；
+ * - 已登录访问 /login -> 回首页；
+ * - 页面声明了 meta.permission 而当前角色没有 -> 回首页（菜单本来就不显示，这里防直接输地址）。
+ * 注意：这只是界面层的体验控制；真正的权限校验永远在后端（每个接口都校验），不能只靠它。
+ */
+import { useAuthStore } from '@/stores/auth';
+router.beforeEach((to) => {
+  const auth = useAuthStore();
+  if (to.meta.public) return auth.isLoggedIn && to.name === 'login' ? { path: '/' } : true;
+  if (!auth.isLoggedIn) return { name: 'login', query: to.fullPath && to.fullPath !== '/' ? { redirect: to.fullPath } : {} };
+  const need = to.meta.permission as Parameters<typeof auth.can>[0] | undefined;
+  if (need && !auth.can(need)) return { path: '/' };
+  return true;
 });

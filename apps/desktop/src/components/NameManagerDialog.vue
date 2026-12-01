@@ -6,6 +6,7 @@
  */
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { ref, watch } from 'vue';
+import { isVersionConflict } from '@/api';
 import { errorMessage } from '@/utils/format';
 
 export interface ManagedItem {
@@ -15,6 +16,8 @@ export interface ManagedItem {
   builtin?: boolean;
   /** 被流水使用的笔数，用于删除确认提示 */
   usageCount?: number;
+  /** 乐观锁版本号：重命名 / 删除时原样回传给后端 */
+  version: number;
 }
 
 const props = defineProps<{
@@ -26,8 +29,11 @@ const props = defineProps<{
   /** 删除已被使用的项后，流水的变化说明，如「将改为「其他收入」」 */
   usedHint: (item: ManagedItem) => string;
   onCreate: (name: string) => Promise<ManagedItem | void>;
-  onRename: (id: string, name: string) => Promise<void>;
-  onRemove: (id: string) => Promise<void>;
+  /** 回调拿到整条记录（含 version），由父组件调用带版本号的接口 */
+  onRename: (item: ManagedItem, name: string) => Promise<void>;
+  onRemove: (item: ManagedItem) => Promise<void>;
+  /** 发生版本冲突（别人先改过）后，父组件重新加载列表 */
+  onConflict?: () => Promise<void>;
 }>();
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>();
 
@@ -70,11 +76,15 @@ async function save(item: ManagedItem) {
     return;
   }
   try {
-    await props.onRename(item.id, name);
+    await props.onRename(item, name);
     editingId.value = '';
     ElMessage.success('已保存');
   } catch (e) {
     ElMessage.error(errorMessage(e));
+    if (isVersionConflict(e)) {
+      editingId.value = '';
+      await props.onConflict?.();
+    }
   }
 }
 
@@ -90,11 +100,12 @@ async function remove(item: ManagedItem) {
     return; // 取消
   }
   try {
-    await props.onRemove(item.id);
+    await props.onRemove(item);
     if (editingId.value === item.id) editingId.value = '';
     ElMessage.success('已删除');
   } catch (e) {
     ElMessage.error(errorMessage(e));
+    if (isVersionConflict(e)) await props.onConflict?.();
   }
 }
 </script>

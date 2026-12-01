@@ -17,3 +17,20 @@ export function today(): string {
 export function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
+
+/**
+ * 统一的保存 / 删除失败处理：弹出错误提示；如果是乐观锁冲突（别人先改过了），再调用 reload 刷新当前页数据，
+ * 这样页面上的 version 是最新的，用户重新操作不会反复冲突。
+ */
+import { ElMessage } from 'element-plus';
+import { isVersionConflict } from '@/api/http';
+export async function reportError(e: unknown, reload?: () => Promise<unknown> | unknown): Promise<void> {
+  ElMessage.error(errorMessage(e));
+  if (isVersionConflict(e) && reload) {
+    try {
+      await reload();
+    } catch {
+      /* 刷新失败不再提示第二次 */
+    }
+  }
+}

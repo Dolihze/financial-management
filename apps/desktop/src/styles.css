@@ -378,3 +378,11 @@ body {
   min-width: 0;
   width: auto;
 }
+/* 标题栏右侧的当前用户 */
+.user-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  color: #303133;
+}

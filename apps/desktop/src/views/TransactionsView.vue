@@ -17,7 +17,7 @@ import { computed, onMounted, reactive, ref } from 'vue';
 import { api, type TransactionSummary } from '@/api';
 import NameManagerDialog from '@/components/NameManagerDialog.vue';
 import { useBaseStore } from '@/stores/base';
-import { errorMessage, formatMoney, fromCents, toCents, today } from '@/utils/format';
+import { errorMessage, formatMoney, fromCents, reportError, toCents, today } from '@/utils/format';
 import { DEFAULT_PAGE_SIZE, PAGE_SIZES } from '@/utils/pagination';
 import { monthRange, PERIOD_TABS, presetRange, type PeriodKey } from '@/utils/period';
 
@@ -159,6 +159,8 @@ function search() {
 const dialog = ref(false);
 /** 正在编辑的流水；为空表示新增 */
 const editingId = ref<string | null>(null);
+/** 乐观锁：打开编辑时流水的 version，保存时原样回传 */
+const editingVersion = ref(0);
 const form = reactive({
   type: 'expense' as TransactionType,
   /** 借款/贷款的分类；收入/支出为空串 */
@@ -224,6 +226,7 @@ const accountLabel = computed(() => (isInflow(form.type, form.subType || null) ?
 
 function openDialog() {
   editingId.value = null;
+  editingVersion.value = 0;
   Object.assign(form, { type: 'expense', subType: '', occurredOn: today(), amount: '', accountId: '', categoryId: '', counterpartyId: '', note: '' });
   pendingFiles.value = [];
   dialog.value = true;
@@ -231,6 +234,7 @@ function openDialog() {
 
 function openEdit(tx: Transaction) {
   editingId.value = tx.id;
+  editingVersion.value = tx.version;
   Object.assign(form, {
     type: tx.type,
     subType: tx.subType ?? '',
@@ -263,13 +267,13 @@ async function createCategory(name: string) {
   await base.loadCategories();
   form.categoryId = created.id; // 新增后直接选中，方便继续记账
 }
-async function renameCategory(id: string, name: string) {
-  await api.categories.update(id, { name });
+async function renameCategory(item: { id: string; version: number }, name: string) {
+  await api.categories.update(item.id, { name, version: item.version });
   await Promise.all([base.loadCategories(), load()]); // 列表中的分类名同步刷新
 }
-async function removeCategory(id: string) {
-  await api.categories.remove(id);
-  if (form.categoryId === id) form.categoryId = ''; // 当前表单已选中的分类被删除
+async function removeCategory(item: { id: string; version: number }) {
+  await api.categories.remove(item.id, item.version);
+  if (form.categoryId === item.id) form.categoryId = ''; // 当前表单已选中的分类被删除
   await Promise.all([base.loadCategories(), load()]);
 }
 const managedCategories = computed(() => (catKind.value === 'income' ? base.incomeCategories : base.expenseCategories));
@@ -284,13 +288,13 @@ async function createCounterparty(name: string) {
   await base.loadCounterparties();
   form.counterpartyId = created.id;
 }
-async function renameCounterparty(id: string, name: string) {
-  await api.counterparties.update(id, { name });
+async function renameCounterparty(item: { id: string; version: number }, name: string) {
+  await api.counterparties.update(item.id, { name, version: item.version });
   await Promise.all([base.loadCounterparties(), load()]);
 }
-async function removeCounterparty(id: string) {
-  await api.counterparties.remove(id);
-  if (form.counterpartyId === id) form.counterpartyId = '';
+async function removeCounterparty(item: { id: string; version: number }) {
+  await api.counterparties.remove(item.id, item.version);
+  if (form.counterpartyId === item.id) form.counterpartyId = '';
   await Promise.all([base.loadCounterparties(), load()]);
 }
 const counterpartyUsedHint = () => '这些流水将不再关联该往来单位（流水上已记录的名称仍会保留显示）';
@@ -312,7 +316,7 @@ async function submit() {
       note: form.note
     };
     const saved = editingId.value
-      ? await api.transactions.update(editingId.value, body)
+      ? await api.transactions.update(editingId.value, { ...body, version: editingVersion.value })
       : await api.transactions.create(body);
     // 流水已经保存：之后文件上传失败不能当作「保存失败」，否则用户会重复提交。逐个上传，失败的单独提示
     const failed: string[] = [];
@@ -336,7 +340,7 @@ async function submit() {
       ).catch(() => {});
     }
   } catch (e) {
-    ElMessage.error(errorMessage(e));
+    await reportError(e, async () => { dialog.value = false; await Promise.all([load(), base.loadAccounts()]); });
   } finally {
     submitting.value = false;
   }
@@ -416,13 +420,13 @@ async function removeTx(tx: Transaction) {
     return; // 取消
   }
   try {
-    await api.transactions.remove(tx.id);
+    await api.transactions.remove(tx.id, tx.version);
     ElMessage.success('已删除');
     // 当前页最后一条被删后回到上一页，避免停在空页
     if (items.value.length === 1 && page.current > 1) page.current -= 1;
     await Promise.all([load(), base.loadAccounts()]);
   } catch (e) {
-    ElMessage.error(errorMessage(e));
+    await reportError(e, () => Promise.all([load(), base.loadAccounts()]));
   }
 }
 
@@ -679,6 +683,7 @@ onMounted(load);
       :on-create="createCategory"
       :on-rename="renameCategory"
       :on-remove="removeCategory"
+      :on-conflict="base.loadCategories"
     />
     <NameManagerDialog
       v-model="cpDialog"
@@ -689,6 +694,7 @@ onMounted(load);
       :on-create="createCounterparty"
       :on-rename="renameCounterparty"
       :on-remove="removeCounterparty"
+      :on-conflict="base.loadCounterparties"
     />
   </div>
 </template>

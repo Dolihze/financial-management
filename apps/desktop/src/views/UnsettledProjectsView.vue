@@ -12,7 +12,7 @@ import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'elem
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { api } from '@/api';
 import { DEFAULT_PAGE_SIZE, MIN_PAGE_SIZE, PAGE_SIZES } from '@/utils/pagination';
-import { errorMessage, formatMoney, fromCents, toCents } from '@/utils/format';
+import { errorMessage, reportError, formatMoney, fromCents, toCents } from '@/utils/format';
 import FormulaDialog from '@/components/FormulaDialog.vue';
 import { calcFromContractPrice, loadRates, usesSubcontractFields, type FormulaRates } from '@/utils/projectFormula';
 import { useProjectRoutes } from '@/utils/projectRoutes';
@@ -205,6 +205,7 @@ async function submit() {
       // 企信收到钱（shPaid）省略 = 保持原值，不触发入账；表单不涉及的字段沿用原值
       await api.projects.update(dlg.editing.id, {
         ...body,
+        version: dlg.editing.version,
         paidSubcontractor: dlg.editing.paidSubcontractor,
         paidChenPei: dlg.editing.paidChenPei
       });
@@ -217,7 +218,7 @@ async function submit() {
     dlg.visible = false;
     await load();
   } catch (e) {
-    ElMessage.error(errorMessage(e));
+    await reportError(e, async () => { dlg.visible = false; await load(); });
   } finally {
     dlg.saving = false;
   }
@@ -234,12 +235,12 @@ async function remove(p: Project) {
     return; // 取消
   }
   try {
-    await api.projects.archive(p.id);
+    await api.projects.archive(p.id, p.version);
     ElMessage.success('已删除');
     await load();
     if (pageRows.value.length === 0 && currentPage.value > 1) currentPage.value -= 1;
   } catch (e) {
-    ElMessage.error(errorMessage(e));
+    await reportError(e, load);
   }
 }
 
@@ -300,13 +301,13 @@ function openRecalc() {
 async function confirmRecalc() {
   recalc.saving = true;
   try {
-    const res = await api.projects.batchRecalc(recalcRows.value.map((r) => ({ id: r.project.id, ...r.next })));
+    const res = await api.projects.batchRecalc(recalcRows.value.map((r) => ({ id: r.project.id, version: r.project.version, ...r.next })));
     ElMessage.success(`已计算 ${res.projects.length} 个项目`);
     recalc.visible = false;
     tableRef.value?.clearSelection();
     await load();
   } catch (e) {
-    ElMessage.error(errorMessage(e));
+    await reportError(e, async () => { recalc.visible = false; tableRef.value?.clearSelection(); await load(); });
   } finally {
     recalc.saving = false;
   }

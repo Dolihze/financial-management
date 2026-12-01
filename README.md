@@ -4,7 +4,7 @@
 
 **技术栈**：Tauri 2 + Vue 3 + Element Plus + Pinia ｜ 后端 Node.js (Fastify) + PostgreSQL ｜ npm workspaces monorepo
 
-> **迁移说明**：数据库已从 SQLite 迁移到 PostgreSQL（为多用户同时登录做准备，改造计划第一期）。本分支（`migrate/postgres`）完成了数据层迁移，仍是单用户、无登录；用户 / 角色 / 乐观锁 / 附件对象存储 / 远程部署分别在后续各期。
+> **多用户改造进度**：第一期（SQLite → PostgreSQL）、第二期（用户 / 角色 / 登录、审计记录操作人、乐观锁）已完成；附件对象存储 / 远程部署 / 前端远程模式 / 上线加固分别在第三 ~ 五期，见文末路线图。**当前 CORS 仍未收紧，不要直接暴露到公网。**
 
 ## 目录结构
 
@@ -41,19 +41,27 @@ financial-management/
 
 - 前端只通过 `src/api/` 访问后端，**后期联网只需修改 `api/http.ts` 的 baseUrl 并加 token**，页面代码无需改动。
 - **端口**：开发版固定 `17890`（`npm run dev` 的 wait-on、后端都依赖它）；发布版由 Rust 向系统申请空闲端口，通过环境变量 `FM_PORT` 传给后端，前端用 Tauri 命令 `get_backend_url` 获取，因此不会与其它软件抢端口。
-- 后端默认只监听 `127.0.0.1`；上线部署（容器 / 云服务器）通过环境变量 `FM_HOST=0.0.0.0` 对外监听，并必须置于 HTTPS 反向代理之后（认证与 CORS 收紧见后续各期，**当前没有登录，不要直接暴露到公网**）。
+- 后端默认只监听 `127.0.0.1`；上线部署（容器 / 云服务器）通过环境变量 `FM_HOST=0.0.0.0` 对外监听，并必须置于 HTTPS 反向代理之后、设 `FM_COOKIE_SECURE=1`（CORS 白名单、限流见第五期，**当前 CORS 仍是任意来源，不要直接暴露到公网**）。
 - **数据库**：PostgreSQL，连接串来自环境变量 `DATABASE_URL`（`postgres://用户:密码@主机:5432/库名`），缺失或格式错误后端拒绝启动。
   - 开发：`npm run dev` 自动在本机拉起**嵌入式 PostgreSQL**（`embedded-postgres`，npm 安装即可，不用单独装 PG），监听 `127.0.0.1:54329`，数据在 `%APPDATA%\financial-management\pgdata`（重启后保留），里面有开发库 `financial_management` 和演示库 `financial_management_demo` 两个互不影响的库。若设置了 `DATABASE_URL`，开发脚本就直接用它、不再启动嵌入式 PG。
   - 生产：连接托管的 PostgreSQL（如阿里云 RDS / 腾讯云 PostgreSQL），由云厂商负责备份与高可用。
 - 流水附件（相关文件）：文件本体目前仍存放在本机目录 `<数据目录>\attachments\`（可用 `FM_ATTACHMENTS_DIR` 覆盖），库里只存元数据。**这是单机时代的做法，多实例部署前必须改成对象存储（改造计划第三期）；在那之前，备份需要同时备份数据库和这个文件夹**。
 
+## 用户、角色与登录
+
+- **角色**：只有两个——**管理员**（`admin`：全部业务功能 + 用户管理 + 操作日志）与**会计**（`accountant`：全部业务功能，不能管理用户、不能看操作日志）。角色到权限点的映射只在 `@fm/shared` 的 `ROLE_PERMISSIONS` 一处。
+- **登录**：用户名 + 密码（Node 内置 scrypt 哈希，≥8 位且含字母和数字）；连续输错 5 次锁 15 分钟；同一账号最多 5 个在线会话，超出挤掉最早的。
+- **令牌**：access token（JWT，15 分钟，仅内存）+ refresh token（30 天，每次刷新轮换，库里只存哈希；旧 token 重放 = 整条会话作废）。Web 端 refresh 放 `HttpOnly` Cookie，桌面端登录时声明 `returnRefreshToken` 在响应体里取。停用用户 / 改角色 / 改密码 / 登出会让登录**立即**失效（每个请求都校验会话）。
+- **首个管理员**：后端启动时若用户表为空，用环境变量 `FM_BOOTSTRAP_ADMIN_USER` / `FM_BOOTSTRAP_ADMIN_PASSWORD` 创建一次；`FM_JWT_SECRET`（≥32 字节随机串）必须配置，缺失或太短后端拒绝启动。开发环境（`npm run dev`）自动注入开发密钥并创建 `admin` / `Admin12345`。
+- **审计**：每次写操作记录操作人（`audit_log.actor_id / actor_name`），管理员可在「设置 → 操作日志」查看。
+- **乐观锁**：所有修改 / 归档 / 删除请求都必须带打开页面时拿到的 `version`（PATCH 与 POST 的请求体里，DELETE 在查询参数 `?version=N`），缺失 400；别人先改过则 409 `VERSION_CONFLICT`，前端提示并刷新。
 ## 核心数据规则（不要破坏）
 
 1. **金额一律为整数分**（`number`，如 12.34 元 = `1234`），禁止浮点。转换只用 `@fm/shared` 的 `toCents/fromCents`。
 2. **余额不单独存储**，实时推导。「期初余额」是建账时输入的数字，不可修改、不随流水变化。账户有「新建日期」（`account.opened_on`，不展示、不可改）：`当前余额 = 期初余额 + 新建日期当天及之后的分录之和`；早于新建日期的流水不进当前余额，而是调整表格里的「未入账金额」（`期初余额 − 早于新建日期的分录之和`，只读）——过去的收入已经入账，会减少它；过去的支出会增加它；允许为负，不拒绝。
 3. **交易 = 若干分录**：收入 / 别人还企信钱 / 贷款 = 入账账户 `+amt`；支出 / 企信借给别人钱 / 还贷 = 出账账户 `-amt`；每笔交易只涉及一个账户。借款、贷款各有两个分类（`tx.sub_type`）：借款 = 企信借给别人钱（`lend`）/ 别人还企信钱（`repay_in`），贷款 = 贷款（`loan`）/ 还贷（`repay_out`）；总览「别人欠企信的」「贷款」是按往来单位统计的未还余额（还款冲减），借款/贷款都不计入收支。
 4. **删除规则**：交易「删除」是物理删除（分录、附件一并删除，删除前的内容完整写入 `audit_log`）；账户只能「归档」（且余额须为 0）；所有变更写入 `audit_log`。
-5. **主键全部 UUID**（文本），并带 `device_id / updated_at / version`。`version` 用于后续的乐观锁（改造计划第二期接入）；金额列是 `BIGINT`，驱动层统一把 bigint / numeric 转成 JS number（见 `src/db/database.ts`），**不要绕开它**，否则 `SUM` 等聚合会变成字符串。
+5. **主键全部 UUID**（文本），并带 `device_id / updated_at / version`。`version` 是乐观锁版本号（每次修改 +1，接口必须带 version，冲突 409 `VERSION_CONFLICT`）；`device_id` 列名保持不变，新数据里存的是最后操作人的用户 id；金额列是 `BIGINT`，驱动层统一把 bigint / numeric 转成 JS number（见 `src/db/database.ts`），**不要绕开它**，否则 `SUM` 等聚合会变成字符串。
 6. **Excel 导入**：预览 → 提交，整批单事务；文件哈希防重复导入；行指纹防重复流水；可整批撤销。
 
 ## 环境要求
@@ -113,8 +121,14 @@ npm run package
 
 ## API 概览
 
+> **所有接口都要登录**（`Authorization: Bearer <access token>`，登录 / 刷新 / 登出 / 健康检查除外），并按角色校验权限（403）。**修改类接口必须带 `version`**：`PATCH` 与归档 / 取消存档类 `POST` 放在请求体 `{ ..., version }`，`DELETE` 放在查询参数 `?version=N`；缺失 400，过期 409 `VERSION_CONFLICT`。下表为简洁起见不再逐行重复。
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
+| POST | `/api/auth/login` / `refresh` / `logout` | 登录 `{username,password,returnRefreshToken?}` / 刷新（Cookie 或请求体 `refreshToken`）/ 登出（公开接口）；其余所有接口都要 `Authorization: Bearer` |
+| GET / POST | `/api/auth/me` / `/api/auth/change-password` | 当前用户 / 修改自己的密码 |
+| GET/POST/PATCH | `/api/users` `/api/users/:id` | 用户管理（仅管理员）：新增、改显示名 / 角色 / 启停（带 `version`）；`POST /api/users/:id/reset-password` 重置密码 |
+| GET | `/api/audit` | 操作日志（仅管理员，只读；可按对象 / 操作人 / 操作 / 时间筛选） |
 | GET/POST | `/api/accounts` | 账户列表（含实时余额）/ 新建 |
 | PATCH | `/api/accounts/:id` | 修改名称/类型/备注 |
 | POST | `/api/accounts/:id/archive` | 归档（余额须为 0） |
@@ -133,7 +147,7 @@ npm run package
 | POST | `/api/imports/:id/revert` | 撤销整批导入 |
 | GET | `/api/projects` / `/api/projects/:id` | 项目列表（`?contractId=` 只取某合同下的项目，合同不存在 404）/ 详情（项目只能通过 Excel 导入维护，无手工新增接口）。项目的 `batchNo` 是**只读派生值**：随所属合同的批次走，未归入合同或合同在「未分批」批次下为 null，不能通过项目接口修改 |
 | PATCH | `/api/projects/:id` | 修改项目（详情页整体保存；名称不能与其他项目重名，重名返回 409）。同一事务内处理入账：「企信收到钱」`shPaid`（可省略，省略 = 保持原值、不入账不回退）否→是记**收入**（金额取企信实收），「支付下家」「支付陈沛」否→是记**支出**（金额取分包费/陈沛），入账流水的备注自动写为「批次合同动作」（批次甘肃电信为「第 N 批」/「未分批」、安徽铁通为「2025 年」；动作为「企信收到钱」/「支付+所选往来单位」/「支付陈沛」，如 `第1批HT-1支付下家甲`），需传 `postingAccountId` 和 `postingDate`（入账日期 YYYY-MM-DD，省略为服务器当天，非法日期 400）；是→否则删除对应流水（物理删除，写审计）。**已入账字段的金额可以直接改**：同一事务内调整对应流水的金额（方向、账户、日期不变，余额随之变化），并在该流水备注末尾追加一行修改记录（旧金额 → 新金额），同时写 `tx` 审计（`adjust_amount`）；已入账字段的金额必须大于 0（400），要清零须先回退入账。**只有已归入合同（已结算）的项目才能把「企信收到钱」设为是**（否则 409 `PROJECT_NOT_IN_CONTRACT`）。新建项目（`POST /api/projects`）时「企信收到钱」固定为否 |
-| POST | `/api/projects/batch-recalc` | 批量重算金额（项目进度页勾选项目 →「批量计算」）：`{items:[{id, qxReceived, qxSubcontractFee, chenPei, qxProfit}]}`（整数分，前端按合同价与公式算好；合同价与是/否标记不变，单次最多 500 个）。未入账字段只改项目金额；**已入账字段同步调整对应流水的金额**，并在流水备注追加「批量计算」修改记录、写 `tx` 与项目（`batch_recalc`）审计。整批同一事务：任一项目不存在（404）、所在批次已存档（409 `BATCH_SEALED`）、已入账字段算出 0（400）则全部回滚。返回 `{projects, adjustedTransactions}` |
+| POST | `/api/projects/batch-recalc` | 批量重算金额（项目进度页勾选项目 →「批量计算」）：`{items:[{id, version, qxReceived, qxSubcontractFee, chenPei, qxProfit}]}`（每项带自己的 `version`，任一过期则整批 409 回滚）（整数分，前端按合同价与公式算好；合同价与是/否标记不变，单次最多 500 个）。未入账字段只改项目金额；**已入账字段同步调整对应流水的金额**，并在流水备注追加「批量计算」修改记录、写 `tx` 与项目（`batch_recalc`）审计。整批同一事务：任一项目不存在（404）、所在批次已存档（409 `BATCH_SEALED`）、已入账字段算出 0（400）则全部回滚。返回 `{projects, adjustedTransactions}` |
 | POST | `/api/projects/:id/archive` | 「删除」项目：不物理删除，仅归档；已入账的项目不能删除（409），需先回退 |
 | GET | `/api/projects/import/template` | 下载项目导入模板 |
 | POST | `/api/projects/import/preview` / `commit` | 项目导入预览 / 确认（multipart `file`）；第 1 行表头，项目名称为「合计」的行与重复表头的说明行忽略，其余为数据；以项目名称为唯一键：已存在则更新，否则新增（合同编号可重复）；**只有「项目名称」「合同价」两列必填**，其余列均可缺失：新增时取默认值（文字空、金额 0、是否类为否），更新已有项目时缺的列保持库里原值；「备注」列写入项目备注；缺必填表头返回 422（IMPORT_HEADER_MISSING）。**批次随合同走**：「批次」列（「第15批」或 15；0 与非法写法按行报错）只用于**新建合同**时决定归属批次——合同编号在系统中不存在时自动新建合同，批次不存在也自动新建，批次留空归入「未分批」；合同编号已存在的沿用原批次，不被 Excel 改动；没有合同编号的项目不属于任何批次。**是否结算由合同编号决定**（有合同编号 = 已结算项目，留空 = 未结算项目）；「企信收到钱」列只打标记、不入账，没有合同编号却填「是」的行按行报错（422） |
@@ -144,7 +158,7 @@ npm run package
 | GET/POST | `/api/batches` | 批次列表（按批次号 / 年份倒序，含合同数、项目数、合同总价、企信实收、企信利润，均为整数分之和；`?area=` 只返回该区域）/ 新增 `{area?, batchNo, note?}`：`area` 省略 = 甘肃电信；甘肃电信批次号为 1 ~ 100000 的整数，安徽铁通 `batchNo` 是年份 1990 ~ 2100；同一区域内未归档唯一（409 DUPLICATE_BATCH_NO），非法值 400 |
 | GET/PATCH | `/api/batches/:id` | 批次详情 / 修改批次号（安徽铁通为年份）与备注（变化同步到其下项目；区域不能改；甘肃电信 0 号「未分批」不能改号，可改备注） |
 | POST | `/api/batches/:id/archive` | 「删除」批次：不物理删除，仅归档；批次下还有合同时拒绝（409 BATCH_HAS_CONTRACTS），「未分批」不可删除（403） |
-| POST | `/api/batches/seal` | **存档**：`{batchIds:[…]}` 手动挑选若干批次。存档时后端再校验一次：批次下每个项目的「企信收到钱 / 支付下家 / 支付陈沛」都必须为是（安徽铁通批次只要求「企信收到钱」为是），任一批次不满足则 409 `BATCH_NOT_FINISHED`（message 指出是哪个项目缺哪一步），**整体拒绝、都不存档**（事务）；已是存档状态 409；批次不存在 404；空批次（没有项目）可以存档。存档只是给批次打 `sealedAt` 时间戳，与「删除」（`archived`）无关 |
+| POST | `/api/batches/seal` | **存档**：`{batches:[{id, version}, …]}` 手动挑选若干批次（任一批次 `version` 过期则整体 409 `VERSION_CONFLICT`，都不存档）。存档时后端再校验一次：批次下每个项目的「企信收到钱 / 支付下家 / 支付陈沛」都必须为是（安徽铁通批次只要求「企信收到钱」为是），任一批次不满足则 409 `BATCH_NOT_FINISHED`（message 指出是哪个项目缺哪一步），**整体拒绝、都不存档**（事务）；已是存档状态 409；批次不存在 404；空批次（没有项目）可以存档。存档只是给批次打 `sealedAt` 时间戳，与「删除」（`archived`）无关 |
 | POST | `/api/batches/:id/unseal` | **取消存档**：批次放回正在结算中；不是存档状态 409 `BATCH_NOT_SEALED` |
 
 **存档批次整批只读**：批次的 `sealedAt` 有值时，其批次本身（改号/备注/删除）、其下合同（编辑/删除/加项目/移入移出）、其下项目（编辑含切换三项流程/删除/换合同）、批次相关文件（上传/删除）一律 409 `BATCH_SEALED`；Excel 导入命中存档批次（更新其下项目、引用其合同编号、在其中新建合同）按行报错、整批不入库；要改先取消存档。存档批次仍可读取。未归入合同的项目不属于任何批次，不受影响。`GET /api/batches?sealed=false` 只返回正在结算中的批次（界面「正在结算中」页），`?sealed=true` 只返回存档的批次（界面「存档」页），省略 = 全部。
@@ -160,7 +174,7 @@ npm run package
 
 - [x] 单机版骨架：账户、记账（收入/支出/借款/贷款）、总览、Excel 导入、删除/撤销、审计日志
 - [x] **多用户改造·第一期：数据层迁移到 PostgreSQL**（异步数据层、事务内行锁 / 咨询锁 / 唯一索引防并发、并发测试，见 `src/concurrency.test.ts`）
-- [ ] 第二期：用户 / 角色 / 登录（JWT）、审计记录操作人、**乐观锁**（用 `version` 列，冲突 409 `VERSION_CONFLICT`，工具函数已在 `utils.ts`）
+- [x] **多用户改造·第二期：用户 / 角色（管理员、会计）/ 登录（JWT access + refresh 轮换）、审计记录操作人、乐观锁**（`version` 列，请求体带 version，冲突 409 `VERSION_CONFLICT`），前端有登录页、用户管理、操作日志
 - [ ] 第三期：附件改对象存储（OSS / COS，私有桶）、后端容器化、部署到云
 - [ ] 第四期：前端登录页，Web 与 Tauri 远程模式（桌面壳不再随包启动后端）
 - [ ] 第五期：安全加固（HTTPS、CORS 白名单、限流）、监控告警、备份恢复演练，再正式上线

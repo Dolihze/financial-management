@@ -1,6 +1,10 @@
 import type {
   Account,
   ActiveAccountType,
+  AuthResult,
+  CurrentUser,
+  UserAccount,
+  UserRole,
   Batch,
   BatchAttachment,
   BatchInput,
@@ -31,10 +35,13 @@ import type {
 } from '@fm/shared';
 import { del, get, getBaseUrl, patch, post, upload } from './http';
 
+/** 乐观锁：所有修改 / 归档 / 删除都必须带上打开编辑页时拿到的 version（缺失后端返回 400，过期返回 409 VERSION_CONFLICT） */
+type WithVersion<T> = T & { version: number };
+
 import { openFileWithSystem, saveFileWithSystem } from './backend';
 
 export { getBackendError, getLogPath, resolveBackendBase, revealLog, waitBackendReady } from './backend';
-export { setBaseUrl } from './http';
+export { setBaseUrl, isVersionConflict } from './http';
 
 export interface TransactionFilter {
   accountId?: string;
@@ -77,23 +84,23 @@ export const api = {
       post<Account>('/api/accounts', body),
     update: (
       id: string,
-      body: Partial<{
+      body: WithVersion<Partial<{
         name: string;
         type: ActiveAccountType;
         bankName: string;
         accountNo: string;
         note: string;
-      }>
+      }>>
     ) =>
       patch<Account>(`/api/accounts/${id}`, body),
-    archive: (id: string) => post<Account>(`/api/accounts/${id}/archive`)
+    archive: (id: string, version: number) => post<Account>(`/api/accounts/${id}/archive`, { version })
   },
 
   categories: {
     list: () => get<Category[]>('/api/categories'),
     create: (body: { name: string; kind: 'income' | 'expense' }) => post<Category>('/api/categories', body),
-    update: (id: string, body: { name: string }) => patch<Category>(`/api/categories/${id}`, body),
-    remove: (id: string) => del<{ movedTransactions: number }>(`/api/categories/${id}`)
+    update: (id: string, body: WithVersion<{ name: string }>) => patch<Category>(`/api/categories/${id}`, body),
+    remove: (id: string, version: number) => del<{ movedTransactions: number }>(`/api/categories/${id}`, { version })
   },
 
   /** 区域管理：按区域维护的地市字典（区域本身固定） */
@@ -109,8 +116,8 @@ export const api = {
   counterparties: {
     list: () => get<Counterparty[]>('/api/counterparties'),
     create: (body: { name: string }) => post<Counterparty>('/api/counterparties', body),
-    update: (id: string, body: { name: string }) => patch<Counterparty>(`/api/counterparties/${id}`, body),
-    remove: (id: string) => del<{ unlinkedTransactions: number }>(`/api/counterparties/${id}`)
+    update: (id: string, body: WithVersion<{ name: string }>) => patch<Counterparty>(`/api/counterparties/${id}`, body),
+    remove: (id: string, version: number) => del<{ unlinkedTransactions: number }>(`/api/counterparties/${id}`, { version })
   },
 
   batches: {
@@ -130,13 +137,13 @@ export const api = {
      * 存档：手动挑选若干批次。存档时后端再校验一次（批次下所有项目的企信收到钱/支付下家/支付陈沛都为是），
      * 不满足则整体拒绝（409，message 里指出是哪个项目缺哪一步）。
      */
-    seal: (batchIds: string[]) => post<Batch[]>('/api/batches/seal', { batchIds }),
+    seal: (batches: Array<{ id: string; version: number }>) => post<Batch[]>('/api/batches/seal', { batches }),
     /** 取消存档：批次放回正在结算中 */
-    unseal: (id: string) => post<Batch>(`/api/batches/${id}/unseal`),
+    unseal: (id: string, version: number) => post<Batch>(`/api/batches/${id}/unseal`, { version }),
     create: (body: BatchInput) => post<Batch>('/api/batches', body),
-    update: (id: string, body: BatchInput) => patch<Batch>(`/api/batches/${id}`, body),
+    update: (id: string, body: WithVersion<BatchInput>) => patch<Batch>(`/api/batches/${id}`, body),
     /** 「删除」：后端只归档；批次下还有合同时会被拒绝 */
-    remove: (id: string) => post<Batch>(`/api/batches/${id}/archive`),
+    remove: (id: string, version: number) => post<Batch>(`/api/batches/${id}/archive`, { version }),
     /** 给批次上传一个相关文件（图片/PDF/其他），单个不超过 20 MB */
     addAttachment: (batchId: string, file: File) => upload<BatchAttachment>(`/api/batches/${batchId}/attachments`, file),
     /** 「删除」文件：后端只做软删除（保留记录与磁盘文件），列表中不再出现 */
@@ -163,7 +170,7 @@ export const api = {
     get: (id: string) => get<ContractDetail>(`/api/contracts/${id}`),
     create: (body: CreateContractInput) => post<ContractDetail>('/api/contracts', body),
     update: (id: string, body: UpdateContractInput) => patch<ContractDetail>(`/api/contracts/${id}`, body),
-    archive: (id: string) => post<Contract>(`/api/contracts/${id}/archive`)
+    archive: (id: string, version: number) => post<Contract>(`/api/contracts/${id}/archive`, { version })
   },
   projects: {
     /**
@@ -188,7 +195,7 @@ export const api = {
     /** 批量重算金额：已入账字段会同步调整对应流水的金额并在流水备注留下记录；整批同一事务 */
     batchRecalc: (items: BatchRecalcItem[]) => post<BatchRecalcResult>('/api/projects/batch-recalc', { items }),
     /** 「删除」：后端只归档，不物理删除 */
-    archive: (id: string) => post<Project>(`/api/projects/${id}/archive`),
+    archive: (id: string, version: number) => post<Project>(`/api/projects/${id}/archive`, { version }),
     importTemplateUrl: () => `${getBaseUrl()}/api/projects/import/template`,
     importPreview: (file: File) => upload<ProjectImportPreview>('/api/projects/import/preview', file),
     importCommit: (file: File) => upload<ProjectImportResult>('/api/projects/import/commit', file)
@@ -202,9 +209,9 @@ export const api = {
       get<TransactionSummary>('/api/transactions/summary', { ...filter, limit: undefined, offset: undefined }),
     create: (body: CreateTransactionInput) => post<Transaction>('/api/transactions', body),
     /** 编辑：全部字段整体提交；附件的增删走 removeAttachment / addAttachment */
-    update: (id: string, body: CreateTransactionInput) => patch<Transaction>(`/api/transactions/${id}`, body),
+    update: (id: string, body: WithVersion<CreateTransactionInput>) => patch<Transaction>(`/api/transactions/${id}`, body),
     /** 删除：后端物理删除（分录、附件一并删除） */
-    remove: (id: string) => del<{ ok: boolean }>(`/api/transactions/${id}`),
+    remove: (id: string, version: number) => del<{ ok: boolean }>(`/api/transactions/${id}`, { version }),
     /** 给流水上传一个相关文件（图片/PDF/其他），单个不超过 20 MB */
     addAttachment: (txId: string, file: File) =>
       upload<TransactionAttachment>(`/api/transactions/${txId}/attachments`, file),
@@ -232,6 +239,34 @@ export const api = {
     integrity: () => get<{ ok: boolean; brokenTransactions: string[] }>('/api/overview/integrity')
   },
 
+  /** 认证：登录 / 刷新 / 登出不走自动刷新（auth: false），避免 401 时递归刷新 */
+  auth: {
+    login: (username: string, password: string, returnRefreshToken: boolean) =>
+      post<AuthResult>('/api/auth/login', { username, password, returnRefreshToken }, { auth: false }),
+    refresh: (refreshToken?: string) =>
+      post<AuthResult>('/api/auth/refresh', refreshToken ? { refreshToken } : {}, { auth: false }),
+    logout: (refreshToken?: string) => post<{ ok: boolean }>('/api/auth/logout', refreshToken ? { refreshToken } : {}, { auth: false }),
+    me: () => get<CurrentUser>('/api/auth/me'),
+    changePassword: (oldPassword: string, newPassword: string) =>
+      post<{ ok: boolean }>('/api/auth/change-password', { oldPassword, newPassword })
+  },
+
+  /** 用户管理（仅管理员） */
+  users: {
+    list: () => get<UserAccount[]>('/api/users'),
+    create: (body: { username: string; displayName: string; role: UserRole; password: string }) => post<UserAccount>('/api/users', body),
+    update: (id: string, body: { version: number; displayName?: string; role?: UserRole; active?: boolean }) =>
+      patch<UserAccount>(`/api/users/${id}`, body),
+    resetPassword: (id: string, version: number, newPassword: string) =>
+      post<{ ok: boolean }>(`/api/users/${id}/reset-password`, { version, newPassword })
+  },
+
+  /** 审计日志（仅管理员，只读） */
+  audit: {
+    list: (q: { entity?: string; entityId?: string; actorId?: string; action?: string; from?: string; to?: string; limit?: number; offset?: number } = {}) =>
+      get<{ total: number; items: AuditEntry[] }>('/api/audit', { ...q })
+  },
+
   imports: {
     templateUrl: () => `${getBaseUrl()}/api/imports/template`,
     list: () => get<ImportBatch[]>('/api/imports'),
@@ -241,3 +276,15 @@ export const api = {
     revert: (id: string) => post<ImportBatch>(`/api/imports/${id}/revert`)
   }
 };
+
+/** 审计日志一条（旧数据没有操作人，actorName 为空串） */
+export interface AuditEntry {
+  id: string;
+  entity: string;
+  entityId: string;
+  action: string;
+  payload: unknown;
+  actorId: string;
+  actorName: string;
+  createdAt: string;
+}

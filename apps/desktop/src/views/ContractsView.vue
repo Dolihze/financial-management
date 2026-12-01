@@ -7,7 +7,7 @@ import { api } from '@/api';
 import { DEFAULT_PAGE_SIZE, MIN_PAGE_SIZE, PAGE_SIZES } from '@/utils/pagination';
 import ProjectBreadcrumb from '@/components/ProjectBreadcrumb.vue';
 import { contractPriceToCents, sumContractPrices, validateContractPrice } from '@/utils/contractPrice';
-import { errorMessage, formatMoney, fromCents } from '@/utils/format';
+import { errorMessage, reportError, formatMoney, fromCents } from '@/utils/format';
 import { useProjectRoutes } from '@/utils/projectRoutes';
 
 /**
@@ -139,14 +139,14 @@ async function submitEdit() {
   edit.saving = true;
   try {
     // projects 传空数组：后端对请求里没出现的项目保持不变，所以只会修改合同编号 / 所属批次 / 备注，合同价不受影响
-    await api.contracts.update(c.id, { batchId: edit.batchId, contractNo: edit.contractNo.trim(), note: edit.note.trim(), projects: [] });
+    await api.contracts.update(c.id, { version: c.version, batchId: edit.batchId, contractNo: edit.contractNo.trim(), note: edit.note.trim(), projects: [] });
     const moved = edit.batchId !== c.batchId;
     ElMessage.success(moved ? '已保存，合同已移到所选批次' : '已保存');
     edit.visible = false;
     await load(); // 移走的合同不再属于当前批次，列表里会消失
     if (pageRows.value.length === 0 && currentPage.value > 1) currentPage.value -= 1;
   } catch (e) {
-    ElMessage.error(errorMessage(e));
+    await reportError(e, async () => { edit.visible = false; await load(); });
   } finally {
     edit.saving = false;
   }
@@ -167,12 +167,12 @@ async function remove(c: Contract) {
     return; // 取消
   }
   try {
-    await api.contracts.archive(c.id);
+    await api.contracts.archive(c.id, c.version);
     ElMessage.success('已删除合同');
     await load();
     if (pageRows.value.length === 0 && currentPage.value > 1) currentPage.value -= 1;
   } catch (e) {
-    ElMessage.error(errorMessage(e));
+    await reportError(e, load);
   }
 }
 

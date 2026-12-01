@@ -8,7 +8,7 @@ import { DEFAULT_PAGE_SIZE, MIN_PAGE_SIZE, PAGE_SIZES } from '@/utils/pagination
 import ProjectBreadcrumb from '@/components/ProjectBreadcrumb.vue';
 import FormulaDialog from '@/components/FormulaDialog.vue';
 import ProjectEditDialog from '@/components/ProjectEditDialog.vue';
-import { errorMessage, formatMoney } from '@/utils/format';
+import { errorMessage, reportError, formatMoney } from '@/utils/format';
 import { calcFromContractPrice, loadRates, usesSubcontractFields, type FormulaRates } from '@/utils/projectFormula';
 import { useProjectRoutes } from '@/utils/projectRoutes';
 
@@ -213,7 +213,7 @@ async function confirmRecalc() {
   recalc.saving = true;
   try {
     const res = await api.projects.batchRecalc(
-      recalcRows.value.map((r) => ({ id: r.project.id, ...r.next }))
+      recalcRows.value.map((r) => ({ id: r.project.id, version: r.project.version, ...r.next }))
     );
     ElMessage.success(
       res.adjustedTransactions > 0
@@ -224,7 +224,7 @@ async function confirmRecalc() {
     tableRef.value?.clearSelection();
     await load();
   } catch (e) {
-    ElMessage.error(errorMessage(e));
+    await reportError(e, async () => { recalc.visible = false; tableRef.value?.clearSelection(); await load(); });
   } finally {
     recalc.saving = false;
   }
@@ -251,11 +251,11 @@ async function removeProject(p: Project) {
     return; // 用户取消
   }
   try {
-    await api.projects.archive(p.id);
+    await api.projects.archive(p.id, p.version);
     ElMessage.success('已删除');
     await load();
   } catch (e) {
-    ElMessage.error(errorMessage(e));
+    await reportError(e, load);
   }
 }
 
@@ -292,6 +292,7 @@ async function confirmAdd() {
   try {
     // 新加入的项目沿用它原有的合同价；合同里已有项目按当前价原样带上（不改动）。批次、合同编号保持不变
     await api.contracts.update(c.id, {
+      version: c.version,
       contractNo: c.contractNo,
       projects: [
         ...c.projects.map((p) => ({ projectId: p.id, contractPrice: p.contractPrice })),
@@ -302,7 +303,7 @@ async function confirmAdd() {
     add.visible = false;
     await load();
   } catch (e) {
-    ElMessage.error(errorMessage(e));
+    await reportError(e, async () => { add.visible = false; await load(); });
   } finally {
     add.saving = false;
   }

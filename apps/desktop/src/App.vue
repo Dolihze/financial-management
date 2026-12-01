@@ -1,15 +1,23 @@
 <script setup lang="ts">
-import { PROJECT_AREAS } from '@fm/shared';
+import { PROJECT_AREAS, USER_ROLE_LABELS, type Permission } from '@fm/shared';
 import { ElMessage } from 'element-plus';
-import { computed, onMounted, ref } from 'vue';
+import { passwordProblem } from '@fm/shared';
+import { errorMessage } from '@/utils/format';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api, getBackendError, getLogPath, resolveBackendBase, revealLog, setBaseUrl, waitBackendReady } from '@/api';
+import { setVersionConflictHandler } from '@/api/http';
+import { useAuthStore } from '@/stores/auth';
 import { useBaseStore } from '@/stores/base';
 import { areaKeyOf, areaOfKey, projectMenuIndex, PROJECT_MENU_ROUTE, type ProjectMenuKind } from '@/utils/projectRoutes';
 
 const route = useRoute();
 const router = useRouter();
 const base = useBaseStore();
+const auth = useAuthStore();
+
+/** 登录页是全屏独立页面：不显示侧边栏和标题栏 */
+const onLoginPage = computed(() => route.name === 'login');
 
 const ready = ref(false);
 const failed = ref(false);
@@ -49,8 +57,15 @@ async function boot() {
       }
       await new Promise((r) => setTimeout(r, 300));
     }
-    await base.loadAll();
+    // 先尝试用 refresh token（Web 的 HttpOnly Cookie / 桌面端的本机存储）恢复登录；没有就停在登录页
+    await auth.restore();
+    if (auth.isLoggedIn) await base.loadAll();
     ready.value = true;
+    // 路由守卫在首次导航时 auth 还没恢复：恢复完成后按登录状态重新判定当前页面
+    // 已登录却停在登录页（首次导航被守卫送来，带着 redirect）：回到原目标页；redirect 只接受站内路径
+    const r = route.query.redirect;
+    const back = typeof r === 'string' && r.startsWith('/') && !r.startsWith('//') ? r : '/';
+    await router.replace(auth.isLoggedIn && route.name === 'login' ? back : route.fullPath);
   } catch (e) {
     failMessage.value = e instanceof Error ? e.message : String(e);
     logPath.value = await getLogPath();
@@ -60,9 +75,57 @@ async function boot() {
 
 onMounted(boot);
 
+// 使用中会话失效（刷新 token 也失败，如被管理员停用 / 改密 / 被挤下线）：回到登录页并提示
+watch(
+  () => auth.expired,
+  (v) => {
+    if (!v) return;
+    base.accounts = [];
+    ElMessage.warning('登录已失效，请重新登录');
+    void router.replace({ name: 'login', query: { redirect: route.fullPath } });
+  }
+);
+
+// 乐观锁冲突（别人改过了）：刷新缓存的基础数据，避免下次编辑还用旧 version；具体提示由发起操作的页面显示
+setVersionConflictHandler(() => {
+  if (auth.isLoggedIn) void base.loadAll().catch(() => undefined);
+});
+
+/** 修改自己的密码（需要原密码；成功后其他设备上的登录会被踢下线，当前登录保留） */
+const pwd = reactive({ visible: false, saving: false, oldPassword: '', newPassword: '', confirm: '' });
+const pwdProblem = computed(() => {
+  if (!pwd.newPassword) return '';
+  if (pwd.newPassword !== pwd.confirm && pwd.confirm) return '两次输入的新密码不一致';
+  return passwordProblem(pwd.newPassword) ?? '';
+});
+const pwdCanSave = computed(() => !!pwd.oldPassword && !!pwd.newPassword && pwd.newPassword === pwd.confirm && !pwdProblem.value);
+async function savePassword() {
+  if (!pwdCanSave.value || pwd.saving) return;
+  pwd.saving = true;
+  try {
+    await api.auth.changePassword(pwd.oldPassword, pwd.newPassword);
+    ElMessage.success('密码已修改');
+    Object.assign(pwd, { visible: false, oldPassword: '', newPassword: '', confirm: '' });
+  } catch (e) {
+    ElMessage.error(errorMessage(e));
+  } finally {
+    pwd.saving = false;
+  }
+}
+
+async function onLogout() {
+  await auth.logout();
+  base.accounts = [];
+  base.categories = [];
+  base.counterparties = [];
+  await router.replace({ name: 'login' });
+}
+
 interface MenuLeaf {
   path: string;
   title: string;
+  /** 需要的权限点；缺省 = 所有登录用户可见 */
+  permission?: Permission;
 }
 interface MenuItem {
   path: string;
@@ -95,10 +158,18 @@ const menus: MenuItem[] = [
     icon: 'Setting',
     children: [
       { path: '/settings/accounts', title: '账户管理' },
-      { path: '/settings/regions', title: '区域管理' }
+      { path: '/settings/regions', title: '区域管理' },
+      // 以下两项仅管理员可见（见 visibleMenus）
+      { path: '/settings/users', title: '用户管理', permission: 'user:manage' },
+      { path: '/settings/audit', title: '操作日志', permission: 'user:manage' }
     ]
   }
 ];
+
+/** 按权限过滤菜单：没有权限的菜单项不显示（后端仍会校验，这里只是不展示） */
+const visibleMenus = computed(() =>
+  menus.map((m) => (m.children ? { ...m, children: m.children.filter((c) => !c.permission || auth.can(c.permission)) } : m))
+);
 
 /** 展开的菜单：项目管理 + 两个区域 + 设置 */
 const openeds = ['/projects', ...projectAreaMenus.map((m) => m.path), '/settings'];
@@ -124,7 +195,8 @@ function onMenuSelect(index: string) {
 </script>
 
 <template>
-  <el-container style="height: 100%">
+  <router-view v-if="onLoginPage && ready" />
+  <el-container v-else style="height: 100%">
     <el-aside width="200px" style="background: #1f2d3d">
       <div style="color: #fff; font-size: 22px; font-weight: 600; padding: 20px 16px; white-space: nowrap">财务及项目管理</div>
       <el-menu
@@ -135,7 +207,7 @@ function onMenuSelect(index: string) {
         active-text-color="#409eff"
         @select="onMenuSelect"
       >
-        <template v-for="m in menus" :key="m.path">
+        <template v-for="m in visibleMenus" :key="m.path">
           <el-sub-menu v-if="m.children" :index="m.path">
             <template #title>
               <el-icon><component :is="m.icon" /></el-icon>
@@ -163,6 +235,20 @@ function onMenuSelect(index: string) {
         <b>{{ route.meta.title }}</b>
         <!-- 页面可通过 <Teleport to="#header-actions"> 把操作按钮放到标题栏右侧 -->
         <div id="header-actions" style="margin-left: auto; display: flex; align-items: center; gap: 8px" />
+        <!-- 当前用户：显示名 + 角色，下拉里退出登录 -->
+        <el-dropdown v-if="auth.user" style="margin-left: 16px" @command="(c: string) => c === 'logout' && onLogout()">
+          <span class="user-chip">
+            <el-icon><User /></el-icon>
+            {{ auth.user.displayName || auth.user.username }}
+            <el-tag size="small" :type="auth.user.role === 'admin' ? 'danger' : 'info'" style="margin-left: 6px">{{ USER_ROLE_LABELS[auth.user.role] }}</el-tag>
+          </span>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="password" @click="pwd.visible = true">修改密码</el-dropdown-item>
+              <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </el-header>
       <el-main>
         <el-result v-if="failed" icon="error" title="无法连接本地服务" :sub-title="failMessage">
@@ -185,4 +271,17 @@ function onMenuSelect(index: string) {
       </el-main>
     </el-container>
   </el-container>
+
+  <el-dialog v-model="pwd.visible" title="修改密码" width="420px" draggable :close-on-click-modal="false">
+    <el-form label-width="90px" @submit.prevent="savePassword">
+      <el-form-item label="原密码"><el-input v-model="pwd.oldPassword" type="password" show-password autocomplete="current-password" /></el-form-item>
+      <el-form-item label="新密码"><el-input v-model="pwd.newPassword" type="password" show-password autocomplete="new-password" placeholder="至少 8 位，含字母和数字" /></el-form-item>
+      <el-form-item label="确认新密码"><el-input v-model="pwd.confirm" type="password" show-password autocomplete="new-password" @keyup.enter="savePassword" /></el-form-item>
+      <div v-if="pwdProblem" style="color: #f56c6c; font-size: 13px; margin: -8px 0 8px 90px">{{ pwdProblem }}</div>
+    </el-form>
+    <template #footer>
+      <el-button @click="pwd.visible = false">取消</el-button>
+      <el-button type="primary" :disabled="!pwdCanSave" :loading="pwd.saving" @click="savePassword">保存</el-button>
+    </template>
+  </el-dialog>
 </template>

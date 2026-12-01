@@ -12,7 +12,7 @@ import { api } from '@/api';
 import { DEFAULT_PAGE_SIZE, MIN_PAGE_SIZE, PAGE_SIZES } from '@/utils/pagination';
 import ProjectBreadcrumb from '@/components/ProjectBreadcrumb.vue';
 import { validateBatchNo } from '@/utils/batchNo';
-import { errorMessage, formatMoney } from '@/utils/format';
+import { errorMessage, reportError, formatMoney } from '@/utils/format';
 import { useProjectRoutes } from '@/utils/projectRoutes';
 
 /**
@@ -78,7 +78,7 @@ async function confirmSeal() {
   }
   sealing.value = true;
   try {
-    await api.batches.seal(targets.map((b) => b.id));
+    await api.batches.seal(targets.map((b) => ({ id: b.id, version: b.version })));
     ElMessage.success(`已存档 ${targets.length} 个批次`);
     tableRef.value?.clearSelection();
     picked.value = [];
@@ -106,12 +106,12 @@ async function unseal(b: Batch) {
     return; // 取消
   }
   try {
-    await api.batches.unseal(b.id);
+    await api.batches.unseal(b.id, b.version);
     ElMessage.success('已取消存档，批次回到「正在结算中」');
     await load();
     if (pageRows.value.length === 0 && currentPage.value > 1) currentPage.value -= 1;
   } catch (e) {
-    ElMessage.error(errorMessage(e));
+    await reportError(e, load);
   }
 }
 
@@ -206,7 +206,7 @@ async function submit() {
   try {
     const editing = !!dlg.editing;
     const saved = dlg.editing
-      ? await api.batches.update(dlg.editing.id, { batchNo, note: form.note.trim() })
+      ? await api.batches.update(dlg.editing.id, { batchNo, note: form.note.trim(), version: dlg.editing.version })
       : await api.batches.create({ area: area.value, batchNo, note: form.note.trim() });
     // 批次已经保存：之后文件上传失败不能当作「保存失败」，否则用户会重复新增。逐个上传，失败的单独提示
     const failed: string[] = [];
@@ -295,12 +295,12 @@ async function remove(b: Batch) {
     return; // 取消
   }
   try {
-    await api.batches.remove(b.id);
+    await api.batches.remove(b.id, b.version);
     ElMessage.success('已删除批次');
     await load();
     if (pageRows.value.length === 0 && currentPage.value > 1) currentPage.value -= 1;
   } catch (e) {
-    ElMessage.error(errorMessage(e));
+    await reportError(e, load);
   }
 }
 

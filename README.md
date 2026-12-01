@@ -4,7 +4,7 @@
 
 **技术栈**：Tauri 2 + Vue 3 + Element Plus + Pinia ｜ 后端 Node.js (Fastify) + PostgreSQL ｜ npm workspaces monorepo
 
-> **多用户改造进度**：第一期（SQLite → PostgreSQL）、第二期（用户 / 角色 / 登录、审计记录操作人、乐观锁）、第三期（附件对象存储、后端容器化）、第四期（Web 与桌面端都改为连接远程服务器）已完成；上线加固在第五期，见文末路线图。**当前 CORS 仍未收紧，不要直接暴露到公网。**
+> **多用户改造进度**：第一期（SQLite → PostgreSQL）、第二期（用户 / 角色 / 登录、审计记录操作人、乐观锁）、第三期（附件对象存储、后端容器化）、第四期（Web 与桌面端都改为连接远程服务器）、第五期（上线加固：CORS 白名单、登录限流、请求层加固、探针与优雅关闭、HTTPS 部署形态、备份恢复）代码侧均已完成；**上线前还有一份必须由你在云上完成的清单，见「上线检查清单」**。
 
 ## 目录结构
 
@@ -38,11 +38,12 @@ financial-management/
 
 - 桌面端（Tauri）和 Web 是**同一套前端**，都是纯客户端，只通过 `src/api/` 访问后端；桌面壳不再随包启动后端（原 sidecar、Job Object、随机端口、后端日志均已移除），只保留窗口与附件「用系统程序打开 / 另存为」。
 - **服务器地址**（`src/api/serverUrl.ts`，按优先级）：① 桌面端用户保存的地址（登录页底部「服务器」可改，仅 Tauri，存本机 localStorage）② 构建时 `VITE_API_BASE`（桌面安装包的默认服务器）③ 开发环境固定 `http://127.0.0.1:17890` ④ Web 生产版：**同源**（空串，由 Nginx 把 `/api` 转给后端）。**桌面生产版没有任何地址时不会回退到本机**，而是停在「尚未配置服务器」让用户填写。用户填写的地址只接受 `https://`（本机地址除外）且不带路径。
-- **Web 与 API 同域**：静态站与 `/api` 在同一个域名下（`Dockerfile.web` + `deploy/nginx.conf.template`），所以 Web 不需要 CORS，refresh Cookie 的 `SameSite=Strict` 照常可用。桌面端跨源访问同一个 API 域名（Tauri 的 Origin 是 `http://tauri.localhost`），**第五期收紧 CORS 白名单时必须放行它和 Web 域名**。
+- **Web 与 API 同域**：静态站与 `/api` 在同一个域名下（`Dockerfile.web` + `deploy/nginx.conf.template`），所以 Web 不需要 CORS，refresh Cookie 的 `SameSite=Strict` 照常可用。桌面端跨源访问同一个 API 域名（Tauri 的 Origin 是 `http://tauri.localhost`，非 Windows 为 `tauri://localhost`），**后端 CORS 是白名单（`apps/server/src/cors.ts`）：内置放行这两个 Tauri 来源，额外来源（如测试域名）用 `FM_CORS_ORIGINS` 配置，绝不反射任意来源**。
 - **开发版端口**：后端固定 `17890`（`npm run dev` 的 wait-on 依赖它），前端 `1420`。
-- 后端默认只监听 `127.0.0.1`；容器 / 云服务器部署通过环境变量 `FM_HOST=0.0.0.0` 对外监听，并必须置于 HTTPS 反向代理之后、设 `FM_COOKIE_SECURE=1`；在反向代理后面还要设 `FM_TRUST_PROXY=1`（让后端取到真实客户端 IP；**没有代理时必须保持关闭**）。CORS 白名单、限流见第五期，**当前 CORS 仍是任意来源，不要直接暴露到公网**。- **数据库**：PostgreSQL，连接串来自环境变量 `DATABASE_URL`（`postgres://用户:密码@主机:5432/库名`），缺失或格式错误后端拒绝启动。
+- 后端默认只监听 `127.0.0.1`；容器 / 云服务器部署通过环境变量 `FM_HOST=0.0.0.0` 对外监听。**HTTPS 在云负载均衡（阿里云 SLB / ALB）终止**，web 容器只监听 80，上线必须设 `FM_COOKIE_SECURE=1`；在反向代理后面还要设 `FM_TRUST_PROXY=1`（让后端取到真实客户端 IP；**没有代理时必须保持关闭**）。
+- **数据库**：PostgreSQL，连接串来自环境变量 `DATABASE_URL`（`postgres://用户:密码@主机:5432/库名`），缺失或格式错误后端拒绝启动。
   - 开发：`npm run dev` 自动在本机拉起**嵌入式 PostgreSQL**（`embedded-postgres`，npm 安装即可，不用单独装 PG），监听 `127.0.0.1:54329`，数据在 `%APPDATA%\financial-management\pgdata`（重启后保留），里面有开发库 `financial_management` 和演示库 `financial_management_demo` 两个互不影响的库。若设置了 `DATABASE_URL`，开发脚本就直接用它、不再启动嵌入式 PG。
-  - 生产：连接托管的 PostgreSQL（如阿里云 RDS / 腾讯云 PostgreSQL），由云厂商负责备份与高可用。
+  - 生产：连接托管的 PostgreSQL（如阿里云 RDS），在云控制台开启自动备份与时间点恢复（PITR）；另有 `pg_dump` 逻辑备份脚本与恢复演练，见 [docs/backup-restore.md](docs/backup-restore.md)。审计日志永不删除。
 - **附件（流水 / 批次的相关文件）**：库里只存元数据与 `stored_name`（对象键），文件本体经 `BlobStore` 抽象（`services/blobStore.ts`）读写：
   - 生产：**阿里云 OSS**（S3 兼容协议，`@aws-sdk/client-s3`，纯 JS），配置 `FM_OSS_*` 环境变量启用，见下文「部署」。
   - 开发 / 单机：未配置 `FM_OSS_*` 时回退本机目录 `<数据目录>\attachments\`（可用 `FM_ATTACHMENTS_DIR` 覆盖）；**多实例部署必须使用 OSS**，否则不同实例看不到彼此的文件。
@@ -66,7 +67,7 @@ docker compose up -d --build    # 构建并启动 后端 + web（Nginx）；访�
 # 本地联调（不连云，额外起 PostgreSQL + MinIO）：docker compose --profile local up -d --build，.env 填法见 docker-compose.yml 顶部注释
 ```
 
-- **Web 镜像**（`Dockerfile.web`）：构建前端静态站，Nginx 在同一域名下托管并把 `/api/` 反代给后端（上传限制与后端 20MB 对齐，`assets` 长缓存、`index.html` 不缓存）。上线时在它前面加 HTTPS（云负载均衡或外层 Nginx / Caddy，第五期）。
+- **Web 镜像**（`Dockerfile.web`）：构建前端静态站，Nginx 在同一域名下托管并把 `/api/` 反代给后端（上传限制与后端 20MB 对齐，`assets` 长缓存、`index.html` 不缓存）。**HTTPS 在云负载均衡终止**，本容器只监听 80；Nginx 只信任 `FM_REAL_IP_FROM` 网段传来的 `X-Forwarded-For / X-Forwarded-Proto`（直连的攻击者无法伪造来源 IP 或协议），HSTS 仅在原始请求是 https 时下发；自带 Web 版 CSP、`Permissions-Policy` 等安全头，并按 IP 限流（登录类 30r/m，其余 API 30r/s）。
 - **后端镜像**（`Dockerfile`）：多阶段构建，`npm run bundle:docker -w @fm/server` 把后端打成单个纯 JS 的 `server.cjs`（不依赖 Rust / Tauri），运行镜像 `node:24-slim`、非 root、`HEALTHCHECK` 探活 `/api/health`。
 - **环境变量**：
 
@@ -81,9 +82,26 @@ docker compose up -d --build    # 构建并启动 后端 + web（Nginx）；访�
   | `FM_OSS_FORCE_PATH_STYLE` | 否 | 路径风格寻址，`1` 启用；阿里云 OSS 不要设，MinIO 联调设 `1` |
   | `FM_COOKIE_SECURE` | 上线时 | 有 HTTPS 之后设 `1` |
   | `FM_TRUST_PROXY` | 在反向代理后面时 | 设 `1` 才采信 `X-Forwarded-*`（compose 里已为后端开启）；无代理时保持关闭 |
+  | `FM_CORS_ORIGINS` | 否 | 额外允许的跨域来源（逗号分隔，如测试域名；不允许通配符）。Tauri 桌面端来源已内置放行，Web 与 API 同域本身不需要 CORS |
+  | `FM_REAL_IP_FROM` | 上线时 | web 容器信任的云负载均衡网段（CIDR，默认 `172.16.0.0/12`），上线按 SLB / ALB 实际网段收紧 |
 
 - **OSS 桶要求**：私有读写；开启服务端加密（SSE-OSS）；建议开启版本控制 / 防误删；使用 RAM 子账号，只授予该桶的 `oss:PutObject`、`oss:GetObject`、`oss:DeleteObject`（以及按前缀限定的资源范围），不要用主账号密钥。
-- **尚未做（第五期）**：HTTPS 反向代理、CORS 白名单、登录限流、监控与备份恢复演练。在此之前不要把端口直接暴露到公网。
+- **探针**：`/api/health` 是存活探针（不查库，数据库抖动不会让容器被重启）；`/api/ready` 是就绪探针（`SELECT 1`，2 秒超时，不可用返回 503 且不泄露细节），compose 里 web 等后端就绪才启动。
+- **优雅关闭**：收到 SIGTERM 后停止收新请求、等在途请求完成、关闭连接池，30 秒兜底强制退出（小于 compose 的 40 秒 `stop_grace_period`）；未处理的异常 / Promise 拒绝会记日志后优雅退出，由 `restart: unless-stopped` 拉起。
+- **登录防护**：登录 / 刷新按 IP 限流（默认每分钟 20 / 60 次，超限 429 + `Retry-After`）；连错 5 次锁 15 分钟，不存在的用户名也同样表现（防枚举）；**管理员可在「用户管理」手动解锁**（被恶意输错锁住的账号不必干等）。
+- **后台维护**：每 6 小时清理「撤销或过期超过 30 天」的登录会话（咨询锁，多实例只有一个执行）；**审计日志永不删除**。
+- **备份与恢复**：见 [docs/backup-restore.md](docs/backup-restore.md)；`npm run backup:drill -w @fm/server` 在本机临时库上自动演练「备份 → 恢复 → 数据核对 → 真实后端连恢复库启动」。
+
+### 上线检查清单（代码无法替你完成，必须在云上逐项确认）
+
+- [ ] **HTTPS**：负载均衡监听 443 并绑定证书（托管证书），80 跳转到 443；把 443 转发到 web 容器的 80；**web 容器端口不要直接暴露公网**，安全组只放行负载均衡所在网段。
+- [ ] 后端设 `FM_COOKIE_SECURE=1`、`FM_TRUST_PROXY=1`；web 容器设 `FM_REAL_IP_FROM` 为负载均衡实际所在网段（不要保持默认的大网段）。
+- [ ] 设置强随机的 `FM_JWT_SECRET`（≥ 32 字节）；首个管理员创建后，从 `.env` 删除 `FM_BOOTSTRAP_ADMIN_*` 并立即修改密码。
+- [ ] RDS：自动备份 + 日志备份（PITR）已开启；备份保留 ≥ 14 天；删除保护已开启；白名单只放行运行容器的机器。
+- [ ] OSS：桶私有、版本控制 + 防误删 + 服务端加密已开启；RAM 子账号最小权限。
+- [ ] **手工演练一次**：RDS 按时间点克隆到新实例并登录抽查（记录耗时 = 真实 RTO）；OSS 误删后能找回；详见 [docs/backup-restore.md](docs/backup-restore.md) 第四节。
+- [ ] 监控告警：用云监控 / SLS 对 `/api/ready`（连续失败）、容器重启次数、5xx 比例、备份脚本日志里的「失败」关键字配置告警，指定接收人。
+- [ ] **桌面端真机验证**：安装包连正式域名，试登录、切换服务器、模板下载、附件打开、一次版本冲突提示（CSP 与 CORS 都改过，必须真机确认）。
 - 本机无 Docker 时的等价自检：`npm run bundle:docker -w @fm/server` 能生成 `apps/server/dist-docker/server.cjs`，在空目录里 `node server.cjs` 能加载并校验配置。
 
 ## 核心数据规则（不要破坏）
@@ -106,6 +124,7 @@ docker compose up -d --build    # 构建并启动 后端 + web（Nginx）；访�
 npm install                  # 安装依赖
 npm test                     # 共享包 + 后端测试
 npm run typecheck            # 全部类型检查
+npm run backup:drill -w @fm/server   # 备份 → 恢复 → 数据核对 演练（需要 pg_dump / pg_restore / psql 与 sh，PG_BIN 指向其目录）
 
 # 开发：一条命令同时启动 本地 PostgreSQL + 后端(127.0.0.1:17890) + 前端(vite) + Tauri 桌面窗口（开发时桌面端连本机后端）
 npm run dev
@@ -147,6 +166,8 @@ npm run package                  # = tauri build，不再打包后端 / Node 运
 | POST | `/api/auth/login` / `refresh` / `logout` | 登录 `{username,password,returnRefreshToken?}` / 刷新（Cookie 或请求体 `refreshToken`）/ 登出（公开接口）；其余所有接口都要 `Authorization: Bearer` |
 | GET / POST | `/api/auth/me` / `/api/auth/change-password` | 当前用户 / 修改自己的密码 |
 | GET/POST/PATCH | `/api/users` `/api/users/:id` | 用户管理（仅管理员）：新增、改显示名 / 角色 / 启停（带 `version`）；`POST /api/users/:id/reset-password` 重置密码 |
+| POST | `/api/users/:id/unlock` | 手动解锁被连续输错密码锁住的账号（仅管理员，写审计，不改密码、不踢会话） |
+| GET | `/api/health` / `/api/ready` | 存活探针（不查库）/ 就绪探针（查库，不可用 503）；公开接口，不返回内部细节 |
 | GET | `/api/audit` | 操作日志（仅管理员，只读；可按对象 / 操作人 / 操作 / 时间筛选） |
 | GET/POST | `/api/accounts` | 账户列表（含实时余额）/ 新建 |
 | PATCH | `/api/accounts/:id` | 修改名称/类型/备注 |
@@ -196,7 +217,7 @@ npm run package                  # = tauri build，不再打包后端 / Node 运
 - [x] **多用户改造·第二期：用户 / 角色（管理员、会计）/ 登录（JWT access + refresh 轮换）、审计记录操作人、乐观锁**（`version` 列，请求体带 version，冲突 409 `VERSION_CONFLICT`），前端有登录页、用户管理、操作日志
 - [x] **多用户改造·第三期：附件改对象存储（阿里云 OSS，私有桶，后端中转上传 / 代理下载）、后端容器化（Dockerfile + 示例 compose）**；真实上云（建桶、RAM 账号、RDS、容器运行环境）由运维按「部署」一节操作
 - [x] **多用户改造·第四期：Web 与 Tauri 远程模式**——前端是纯客户端（服务器地址可配置，桌面端可在登录页切换）；桌面壳移除随包后端；Web 静态站 + Nginx 与 API 同域部署（`Dockerfile.web`）；refresh token 二选一交付；`FM_TRUST_PROXY`；修复模板下载 / 附件预览不带 token 的 401
-- [ ] 第五期：安全加固（HTTPS、CORS 白名单、限流）、监控告警、备份恢复演练，再正式上线
+- [x] **多用户改造·第五期：上线加固**——CORS 来源白名单（内置 Tauri 来源 + `FM_CORS_ORIGINS`）；登录 / 刷新按 IP 限流、锁定防枚举、管理员手动解锁；请求层加固（超时、请求体 / multipart 限制、请求 ID、日志脱敏、统一安全响应头）；就绪探针；优雅关闭；过期会话清理；Nginx 适配云负载均衡终止 HTTPS（真实 IP / 协议、HSTS、CSP、限流）；备份恢复脚本、自动化演练与手册。**云上配置与手工演练见「上线检查清单」，完成后方可正式上线**
 - [ ] 对账（银行流水核对）、报表导出（Excel/PDF）
 - [ ] 手机端（uni-app / Flutter）调用同一套 API
 

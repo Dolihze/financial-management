@@ -513,7 +513,7 @@ onMounted(load);
         prop="counterparty"
         column-key="counterpartyId"
         label="往来单位"
-        min-width="150"
+        width="120"
         align="left"
         header-align="left"
         :filters="counterpartyFilters"
@@ -530,8 +530,8 @@ onMounted(load);
       </el-table-column>
       <el-table-column
         column-key="accountId"
-        label="资金流向（账户）"
-        min-width="200"
+        label="资金账户"
+        width="185"
         align="left"
         header-align="left"
         :filters="accountFilters"
@@ -549,7 +549,7 @@ onMounted(load);
           </el-button>
         </template>
       </el-table-column>
-      <el-table-column prop="note" label="备注" min-width="120" align="left" header-align="left" show-overflow-tooltip />
+      <el-table-column prop="note" label="备注" min-width="340" align="left" header-align="left" show-overflow-tooltip />
       <el-table-column label="操作" width="140" align="left" header-align="left">
         <template #default="{ row }">
           <el-tooltip v-if="(row as Transaction).linkedToProject" content="由项目入账自动生成，请在项目中把对应字段切换为「否」回退" placement="top">

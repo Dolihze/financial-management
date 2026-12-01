@@ -223,6 +223,24 @@ describe('存档：挑选批次 + 校验', () => {
     expect(await sealed(true)).toEqual([]);
   });
 
+  it('入账流水备注：批次+合同+动作；安徽铁通批次显示「年份」，支付下家带所选往来单位', async () => {
+    const batchId = ((await post('/api/batches', { batchNo: 2025, area: '安徽铁通' })).json() as { id: string }).id;
+    const p = (await post('/api/projects', { area: '安徽铁通', region: '合肥', name: '备注项目', contractPrice: 1000, qxReceived: 800, qxSubcontractFee: 400, chenPei: 50, qxProfit: 350 })).json() as { id: string };
+    expect((await post('/api/contracts', { batchId, contractNo: 'AH-NOTE', projects: [{ projectId: p.id, contractPrice: 1000 }] })).statusCode).toBe(201);
+    const cp = ((await post('/api/counterparties', { name: '蚌埠分公司' })).json() as { id: string }).id;
+    const cur = await get(`/api/projects/${p.id}`);
+    const res = await patch(`/api/projects/${p.id}`, {
+      ...cur, shPaid: true, paidSubcontractor: true, paidChenPei: true,
+      postingAccountId: accountId, postingCounterpartyId: cp, postingDate: '2026-03-15'
+    });
+    expect(res.statusCode, JSON.stringify(res.json())).toBe(200);
+    const items = ((await get('/api/transactions?limit=100')) as { items: Array<{ categoryName: string; note: string }> }).items;
+    const noteOf = (category: string) => items.find((t) => t.categoryName === category)!.note;
+    expect(noteOf('项目收入')).toBe('2025年AH-NOTE企信收到钱');
+    expect(noteOf('企信支付下家分包费')).toBe('2025年AH-NOTE支付蚌埠分公司');
+    expect(noteOf('企信支付陈沛')).toBe('2025年AH-NOTE支付陈沛');
+  });
+
   it('同时挑选甘肃电信与安徽铁通批次：各按各自规则校验', async () => {
     const gs = await seed(40, [[true, true, false]]); // 甘肃缺支付陈沛 -> 不满足
     const ah = await seedAnhui(2027, [true]); // 安徽满足

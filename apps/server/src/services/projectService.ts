@@ -29,7 +29,7 @@ import { TransactionService } from './transactionService';
  * - 企信收到钱   -> 收入，金额取「企信实收」（入账类型沿用 qx_received，历史流水不受影响）；只有已归入合同的项目才能设为是
  * - 支付下家       -> 支出，金额取「企信支付下家」
  * - 支付陈沛       -> 支出，金额取「陈沛」
- * 入账流水统一带内置分类（category），备注置空；往来单位：
+ * 入账流水统一带内置分类（category），备注为「批次合同动作」（见 postingNote）；往来单位：
  * - 企信收到钱 -> 固定为内置往来单位「上海院」；支付陈沛 -> 固定为内置往来单位「陈沛」（均不需要用户选择）；
  * - 支付下家 -> 由用户在入账时选择（必填，postingCounterpartyId）。
  * 是否结算（已结算 / 未结算项目）不再由字段表示，而由项目的合同（contract_id）是否有值判断。
@@ -220,6 +220,29 @@ export class ProjectService {
     if (fixed === null) return chosen;
     const row = this.db.prepare('SELECT id FROM counterparty WHERE name = ? AND archived = 0').get(fixed) as { id: string } | undefined;
     return row?.id;
+  }
+
+  /**
+   * 入账流水的备注：「批次合同动作」，直接拼接、不加空格（如 `第15批HT-1支付下家甲`）。
+   * - 批次：`batchTitleOf`（甘肃电信「第 N 批」/ 未分批，安徽铁通「2025 年」）；
+   * - 合同：合同编号；
+   * - 动作：企信收到钱 -> 「企信收到钱」；支付下家 -> 「支付 + 所选往来单位名称」；支付陈沛 -> 「支付陈沛」。
+   */
+  private postingNote(
+    kind: ProjectPostingKind,
+    p: { area: ProjectArea; batch_no: number | null; contract_no: string },
+    counterpartyId: string | undefined
+  ): string {
+    let action = POSTING_RULES[kind].label;
+    if (kind === 'paid_subcontractor') {
+      const cp = counterpartyId
+        ? (this.db.prepare('SELECT name FROM counterparty WHERE id = ?').get(counterpartyId) as { name: string } | undefined)
+        : undefined;
+      action = `支付${cp?.name ?? '下家'}`;
+    }
+    // 备注列空间紧张：三段直接拼接，不留空格（批次标题自带的空格也去掉，如「第15批」「2025年」）
+    const batch = batchTitleOf(p.area, p.batch_no ?? UNBATCHED_NO).replace(/\s+/g, '');
+    return `${batch}${p.contract_no}${action}`;
   }
 
   /** 各项目当前「有效入账」的字段（有对应流水；流水被删除时入账关联一并删除） */
@@ -537,19 +560,28 @@ export class ProjectService {
         postings.push({ kind, action: 'revert', txId: link.txId, amount });
       }
 
+      // 入账流水备注：批次 + 合同 + 动作（见 postingNote）。用保存后的项目行取批次 / 合同（含本次换合同）
+      const saved = toPost.length
+        ? (this.db.prepare('SELECT area, batch_no, contract_no FROM project WHERE id = ?').get(id) as {
+            area: ProjectArea;
+            batch_no: number | null;
+            contract_no: string;
+          })
+        : null;
       for (const kind of toPost) {
         const rule = POSTING_RULES[kind];
         const amount = input[rule.amount];
         const choice = choiceOf(kind);
+        const counterpartyId = this.postingCounterpartyId(kind, choice.counterpartyId); // 企信收到钱 / 陈沛固定，支付下家由用户选
         const txId = this.db.transaction(() =>
           this.txService.insertWithinTx({
             occurredOn: choice.date,
             type: rule.txType,
             amount,
             accountId: choice.accountId,
-            categoryId: this.postingCategoryId(kind), // 内置分类；备注置空
-            counterpartyId: this.postingCounterpartyId(kind, choice.counterpartyId), // 上海院/陈沛固定，支付下家由用户选
-            note: ''
+            categoryId: this.postingCategoryId(kind), // 内置分类
+            counterpartyId,
+            note: this.postingNote(kind, saved!, counterpartyId)
           })
         )();
         this.db

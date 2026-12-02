@@ -67,7 +67,7 @@ docker compose up -d --build    # 构建并启动 后端 + web（Nginx）；访�
 # 本地联调（不连云，额外起 PostgreSQL + MinIO）：docker compose --profile local up -d --build，.env 填法见 docker-compose.yml 顶部注释
 ```
 
-- **单台服务器部署（数据库装在同一台机器，含每日自动备份）**：用 `docker-compose.prod.yml` 叠加 `docker-compose.yml`，不需要 RDS。逐步照做的手册（购买服务器、国内 Docker 镜像源与加速器、`.env` 填写、启动、备份、恢复、日常维护命令、常见问题）见 [docs/deploy-single-server.md](docs/deploy-single-server.md)。启动命令：`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build`。管理员可在网页「设置 → 数据库备份」查看备份、一键请求立即备份、下载到本机（备份由 backup 容器完成，后端只读取共享备份卷；**不提供网页恢复**，恢复按手册在服务器上操作）。
+- **单台服务器部署（数据库装在同一台机器，含每日自动备份）**：用 `docker-compose.prod.yml` 叠加 `docker-compose.yml`，不需要 RDS。逐步照做的手册（购买服务器、国内 Docker 镜像源与加速器、`.env` 填写、启动、备份、恢复、日常维护命令、常见问题）见 [docs/deploy-single-server.md](docs/deploy-single-server.md)。启动命令：`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build`。管理员可在网页「设置 → 数据库备份」查看备份、一键请求立即备份、下载到本机，也可以在页面上**恢复**：服务器上已有的备份，或上传本机下载的备份（带二次确认；恢复是「换库」，先自动做还原点、旧库保留、失败自动回滚，详见手册「六、恢复」）。备份与恢复都由 backup 容器完成，后端只读写共享备份卷。
 - **Web 镜像**（`Dockerfile.web`）：构建前端静态站，Nginx 在同一域名下托管并把 `/api/` 反代给后端（上传限制与后端 20MB 对齐，`assets` 长缓存、`index.html` 不缓存）。**HTTPS 在云负载均衡终止**，本容器只监听 80；Nginx 只信任 `FM_REAL_IP_FROM` 网段传来的 `X-Forwarded-For / X-Forwarded-Proto`（直连的攻击者无法伪造来源 IP 或协议），HSTS 仅在原始请求是 https 时下发；自带 Web 版 CSP、`Permissions-Policy` 等安全头，并按 IP 限流（登录类 30r/m，其余 API 30r/s）。
 - **后端镜像**（`Dockerfile`）：多阶段构建，`npm run bundle:docker -w @fm/server` 把后端打成单个纯 JS 的 `server.cjs`（不依赖 Rust / Tauri），运行镜像 `node:24-slim`、非 root、`HEALTHCHECK` 探活 `/api/health`。
 - **环境变量**：

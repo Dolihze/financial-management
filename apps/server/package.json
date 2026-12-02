@@ -11,6 +11,7 @@
     "bundle:docker": "node scripts/bundle-docker.mjs",
     "seed": "tsx scripts/seed.ts",
     "backup:drill": "tsx scripts/backup-drill.ts",
+    "restore:drill": "tsx scripts/restore-drill.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

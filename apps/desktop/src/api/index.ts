@@ -274,7 +274,13 @@ export const api = {
     /** 请求备份容器立刻备份一次（异步，稍后刷新列表即可看到新文件） */
     run: () => post<{ requestId: string }>('/api/backups/run'),
     /** 下载一个备份文件：带登录态取回再交给系统保存（不能用链接直接导航，会 401） */
-    download: async (name: string) => saveFileWithSystem(await get<Blob>(`/api/backups/${encodeURIComponent(name)}/file`), name)
+    download: async (name: string) => saveFileWithSystem(await get<Blob>(`/api/backups/${encodeURIComponent(name)}/file`), name),
+    /** 恢复进度（页面轮询）。恢复成功后当前登录会话可能随备份被换掉，此时会收到 401，页面按「需要重新登录」处理 */
+    restoreStatus: () => get<RestoreStatus>('/api/backups/restore'),
+    /** 上传一份本机下载的备份（.dump），返回 uploadId，再用它发起恢复 */
+    uploadForRestore: (file: File) => upload<{ uploadId: string; size: number }>('/api/backups/restore/upload', file),
+    /** 发起恢复：source=existing 时 file 是服务器上的备份文件名；source=upload 时是上传得到的 uploadId。confirm 必须等于页面提示的确认词 */
+    restore: (body: { source: 'existing' | 'upload'; file: string; confirm: string }) => post<{ requestId: string }>('/api/backups/restore', body)
   },
 
   imports: {
@@ -300,6 +306,20 @@ export interface BackupStatus {
   /** false = 服务器没有配置 FM_BACKUP_DIR（未启用备份功能） */
   enabled: boolean;
   files: BackupFile[];
+}
+
+export type RestorePhase = 'queued' | 'validating' | 'snapshotting' | 'restoring' | 'verifying' | 'swapping' | 'done' | 'failed';
+
+export interface RestoreStatus {
+  enabled: boolean;
+  /** 当前是否有一次恢复在进行或排队 */
+  running: boolean;
+  /** 最近一次恢复的状态；从没恢复过为 null */
+  last: { phase: RestorePhase; message: string; at: string } | null;
+  /** 页面上必须原样输入的确认词 */
+  confirmText: string;
+  /** 上传备份的大小上限（字节） */
+  maxUploadBytes: number;
 }
 
 /** 审计日志一条（旧数据没有操作人，actorName 为空串） */

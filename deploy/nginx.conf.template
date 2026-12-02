@@ -79,6 +79,32 @@ server {
         include /etc/nginx/fm-proxy.conf;
     }
 
+    # 管理员网页恢复：上传本机下载的备份（.dump，后端限 200MB）。只放宽这一个精确路径的请求体大小，其余接口仍是 25MB。
+    # 超时不放宽：后端的 requestTimeout（130s）是 Node 服务器级的全局设置，不能按路径区分，放宽会削弱所有接口的防慢速攻击；
+    # 所以这里的 proxy_*_timeout 沿用 fm-proxy.conf 的 120s（必须小于后端的 130s）。
+    # 实际含义：一次上传要在约 120 秒内传完，200MB 需要持续约 1.7MB/s；更大或更慢的备份请在服务器上用命令恢复（见部署手册）。
+    # 关闭请求缓冲：大文件直接流给后端写盘，不先在 nginx 容器里落一份临时文件。
+    # 仍走 fm_api 限流；这个接口只有管理员能调用，后端会校验文件头、大小，并在失败时清理已写入的部分。
+    location = /api/backups/restore/upload {
+        limit_req zone=fm_api burst=5 nodelay;
+        client_max_body_size 210m;
+        # nginx 里同一个 location 不能重复写 proxy_request_buffering，也不能在 include 之后覆盖它，
+        # 而 fm-proxy.conf 里写死了 on，所以这里不 include，把同样的代理设置单独写一份（唯一区别：proxy_request_buffering off）。
+        # **改了 fm-proxy.conf 的头 / 超时 / upstream 时，这里必须同步修改**，deploy-config.test.ts 会比对两处是否一致。
+        proxy_pass http://${FM_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $fm_proto;
+        proxy_set_header X-Request-Id $request_id;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+        proxy_request_buffering off;
+    }
+
     # 其余 API
     location /api/ {
         limit_req zone=fm_api burst=60 nodelay;

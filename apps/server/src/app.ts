@@ -24,6 +24,7 @@ import { registerImportRoutes } from './routes/imports';
 import { registerOverviewRoutes } from './routes/overview';
 import { registerProjectRoutes } from './routes/projects';
 import { registerRegionRoutes } from './routes/regions';
+import { registerRestoreRoutes } from './routes/restore';
 import { registerTransactionRoutes } from './routes/transactions';
 import { AccountService } from './services/accountService';
 import { AttachmentService } from './services/attachmentService';
@@ -37,6 +38,7 @@ import { ImportService } from './services/importService';
 import { OverviewService } from './services/overviewService';
 import { ProjectService } from './services/projectService';
 import { RegionService } from './services/regionService';
+import { RestoreService } from './services/restoreService';
 import { TransactionService } from './services/transactionService';
 import { AppError } from './utils';
 
@@ -57,6 +59,7 @@ export interface Services {
   overview: OverviewService;
   projects: ProjectService;
   regions: RegionService;
+  restore: RestoreService;
 }
 
 export interface BuiltApp {
@@ -91,7 +94,8 @@ export async function buildApp(
     imports: new ImportService(db, store),
     overview: new OverviewService(db),
     projects: new ProjectService(db, store),
-    regions: new RegionService(db)
+    regions: new RegionService(db),
+    restore: new RestoreService(db, config.backupDir)
   };
   await services.categories.seedDefaults();
   // 用户表为空时，用环境变量里的账号创建第一个管理员（之后不再读取）
@@ -155,6 +159,7 @@ export async function buildApp(
   registerAuthRoutes(app, services.auth, { secureCookie: config.secureCookie, ...(config.authRateLimit ? { rateLimit: config.authRateLimit } : {}) });
   registerAuditRoutes(app, db);
   registerBackupRoutes(app, services.backups);
+  registerRestoreRoutes(app, services.restore);
   registerAccountRoutes(app, services);
   registerBatchRoutes(app, services);
   registerCategoryRoutes(app, services);

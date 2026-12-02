@@ -47,7 +47,8 @@ services:
       FM_BACKUP_DIR: /data/backups
     volumes:
       - attachments:/data/attachments
-      # 后端只列出 / 下载备份，并在 .requests/ 下写空文件通知 backup 容器「立即备份」，从不修改或删除备份文件
+      # 后端只列出 / 下载备份；在 .requests/ 下写空文件通知 backup 容器「立即备份」；
+      # 在 .restore/ 下接收上传的备份、写恢复请求（backup 容器执行换库恢复）。从不修改或删除备份文件本身
       - backups:/data/backups
     depends_on:
       postgres:

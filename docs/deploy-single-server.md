@@ -173,7 +173,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
 
 - **立即备份**：点一下，服务器上的 `backup` 容器几秒内开始备份，完成后自动出现在列表里（页面会自动刷新）。
 - **下载**：每个备份文件右侧的「下载」按钮，保存到你自己的电脑。这就是最简单的**异地备份**：建议每周至少下载一次最新的「数据库」备份（附件备份在使用服务器本机存储时也一并下载）。
-- 页面只负责备份和下载，**不提供恢复**：恢复会替换整个数据库，误点代价太大，所以恢复仍按下面「六、恢复」在服务器上操作。
+- 页面也可以**恢复**数据（服务器上已有的备份，或上传本机备份），带二次确认、自动还原点、失败回滚，见下面「六、恢复」。
 - 每次「请求立即备份」和「下载」都会记入「设置 → 操作日志」（对象：数据库备份）。
 - 这个功能依赖 `docker-compose.prod.yml` 给 `server` 容器挂载的备份卷和 `FM_BACKUP_DIR`；页面提示「服务器没有启用备份功能」说明没有用这个编排启动。
 
@@ -216,28 +216,103 @@ scp -r root@服务器IP:/root/fm-backups-out ./fm-backups
 
 ## 六、恢复
 
-**永远恢复到新库，验证后再切换，不要直接覆盖正在使用的库。**
+恢复**永远是「换库」，不是「覆盖」**：先把备份恢复到一个全新的库并核对，确认无误才切换；切换前自动给现在的数据做一份「还原点」备份，旧库保留在服务器上不删除。所以恢复搞砸了可以撤销。
+
+### 方式一：在网页上恢复（推荐，系统还能登录时）
+
+登录管理员账号，进入 **设置 → 数据库备份**：
+
+- **恢复服务器上已有的备份**：列表里数据库备份右侧点「恢复」。适合「数据被误改，想回到某天」。
+- **上传本机备份恢复**：点「上传备份并恢复」，选你之前从这个页面下载的 `fm-xxxx.dump`。适合「服务器数据丢了，只剩本地备份」（服务器整台重建的场景见下面「服务器整台没了」）。
+- 两种都会弹出确认框，**必须输入「恢复数据」四个字**才会开始。
+
+恢复过程中页面会显示进度（校验、还原点、恢复到新库、核对、切换）。切换那几十秒页面可能打不开，会自动恢复。
+
+**恢复后你会看到：**
+
+- 数据回到备份时的状态；**备份之后新录入的数据会从系统里消失**（它们保存在还原点里）。
+- 用户账号、密码、登录状态都以备份为准：**当前登录很可能失效，需要用备份时的账号密码重新登录**。
+- 备份列表里多了一份「还原点」备份（恢复前的数据）。
+- 「设置 → 操作日志」里有恢复的请求和结果记录（对象：数据库备份）。
+
+**会被拒绝的情况**（当前数据一点不动，页面会说明原因）：
+
+- 文件不是系统生成的备份（图片、文本 SQL、别的软件的备份）。
+- 文件损坏或校验和不匹配。
+- **备份来自比当前程序更新的版本**：先把服务器程序更新到最新再恢复（见「七、更新代码到服务器」）。
+- 已有另一次恢复正在进行。
+- 上传超过 200MB（备份通常只有几十 KB 到几十 MB）。更大的备份用下面的命令行方式。
+
+> 恢复的只是**数据库**。附件如果存放在服务器本机（没用 OSS），附件备份（`fm-attachments-*.tar.gz`）需要在服务器上另外恢复，见「十、附件」。用了 OSS 则附件本来就不在这台服务器上，不受影响。
+
+### 撤销恢复（退回到恢复之前）
+
+恢复前的数据有两份：备份列表里的**还原点备份**，和服务器上名为 `fm_old_<时间>` 的**旧数据库**。
+
+最简单的撤销：在备份列表里找到恢复时自动生成的那份还原点备份（时间就在恢复前），对它再点一次「恢复」。
+
+想直接换回旧库（更快，不用重新导入），在服务器上：
 
 ```bash
 alias dc='docker compose -f docker-compose.yml -f docker-compose.prod.yml'
+# 看有哪些旧库（fm 是当前库，fm_old_* 是被换下来的旧库）
+dc exec postgres psql -U fm -d postgres -c "SELECT datname FROM pg_database WHERE datname LIKE 'fm%' ORDER BY 1"
 
-# 1) 选一个备份文件
-dc exec backup ls -lh /backups
-
-# 2) 新建空库
-dc exec postgres psql -U fm -d postgres -c "CREATE DATABASE fm_restore"
-
-# 3) 恢复到新库（备份容器里有 pg_restore.sh；host 是 postgres）
-dc exec -e TARGET_DATABASE_URL="postgres://fm:你的FM_PG_PASSWORD@postgres:5432/fm_restore" backup \
-  /bin/sh /scripts/pg_restore.sh /backups/fm-XXXXXXXXTXXXXXXZ.dump
+# 把当前库和旧库换回来（把 fm_old_20261202t061140z 换成上面查到的名字）
+dc exec postgres psql -U fm -d postgres -c "ALTER DATABASE fm WITH ALLOW_CONNECTIONS false"
+dc exec postgres psql -U fm -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'fm' AND pid <> pg_backend_pid()"
+dc exec postgres psql -U fm -d postgres -c "ALTER DATABASE fm RENAME TO fm_discarded"
+dc exec postgres psql -U fm -d postgres -c "ALTER DATABASE fm_old_20261202t061140z RENAME TO fm"
+dc exec postgres psql -U fm -d postgres -c "ALTER DATABASE fm WITH ALLOW_CONNECTIONS true"
 ```
 
-核对行数无误后，把 `docker-compose.prod.yml` 里 `server` 和 `backup` 的 `DATABASE_URL` 末尾库名 `fm` 改成 `fm_restore`，重启（`dc up -d`）。
+后端的连接会自动重连到换回来的库，不需要重启。确认没问题后，旧库用完可以删掉释放磁盘（**确认不再需要再删**）：`DROP DATABASE fm_discarded`、`DROP DATABASE fm_old_...`。`fm_old_*` 会随每次恢复增加，用不上的定期清理即可。
 
-如果备份文件是从自己电脑传回服务器的，先放进 `backups` 卷（`docker cp 文件 fm-backup-1:/backups/`，同时拷 `.sha256`）。
+### 服务器整台没了（只剩你电脑上下载的备份）
 
-更多说明见 `docs/backup-restore.md`（其中 RDS 相关内容在单机方案下不适用）。
+1. 重新买服务器，按「四、首次部署」从头做到「启动」，让一个**空的系统**先跑起来（`.env` 里重新生成密码即可，旧密码不需要）。
+2. 用 `.env` 里的初始管理员账号登录这个空系统。
+3. 进入 **设置 → 数据库备份 → 上传备份并恢复**，选你电脑上的 `fm-xxxx.dump`，输入「恢复数据」确认。
+4. 恢复完成后**用旧系统里的账号密码登录**（不是新部署时设置的初始管理员密码，数据库里的用户都被备份换掉了）。
+5. 附件：用了 OSS 则不用管；存在服务器本机的，把 `fm-attachments-*.tar.gz` 按「十、附件」恢复。
+6. 另外要保证新服务器的程序版本**不低于**备份时的版本，否则会被拒绝（提示备份来自更新版本）。
 
+### 方式二：用命令行恢复（网页用不了时）
+
+适用：网页打不开、备份超过 200MB、或想看恢复过程的详细输出。在服务器上：
+
+```bash
+cd /opt/fm
+alias dc='docker compose -f docker-compose.yml -f docker-compose.prod.yml'
+
+# 1) 选一个备份文件（在备份卷里）；如果备份在你电脑上，先用 Workbench 文件管理传到服务器 /root/，再复制进容器
+dc exec backup ls -lh /backups
+# dc cp /root/fm-XXXXXXXXTXXXXXXZ.dump backup:/tmp/restore.dump
+
+# 2) 执行恢复（和网页恢复是同一个脚本：先做还原点、恢复到新库、核对、换库，失败自动回滚）
+dc exec -e RESTORE_FILE=/backups/fm-XXXXXXXXTXXXXXXZ.dump \
+        -e KNOWN_MIGRATIONS="1 2" \
+        backup /bin/sh /scripts/restore_worker.sh
+```
+
+`KNOWN_MIGRATIONS` 是当前程序认识的数据库迁移版本号（空格分隔），恢复出来的库里有不在这个列表里的版本就会拒绝换库。当前版本号见 `apps/server/src/db/migrations.ts`（每个 `version:`），随程序升级会增加。
+
+退出码：0 成功；2 文件无效；3 校验和不匹配；4 还原点备份失败；5 恢复到新库失败；6 备份比当前程序新；7 换库失败（已回滚）。
+
+更老的手动步骤（只恢复到一个新库、不换库，用于只想核对数据）见 `docs/backup-restore.md` 与 `deploy/backup/pg_restore.sh`（其中 RDS 相关内容在单机方案下不适用）。
+
+### 恢复演练（强烈建议在放真实数据前做一次）
+
+备份没有演练过等于没有备份。开发机上有自动化演练，会真实走一遍备份、恢复、换库、回滚、拒绝各种坏文件：
+
+```powershell
+# 需要 PostgreSQL 客户端工具 pg_dump / pg_restore / psql（版本不低于数据库服务器），用 PG_BIN 指向其 bin 目录
+$env:PG_BIN = "C:\path\to\pgsql\bin"
+npm run backup:drill -w @fm/server     # 备份 → 恢复到新库 → 数据逐表核对
+npm run restore:drill -w @fm/server    # 网页恢复用的换库流程，含失败回滚
+```
+
+也建议在服务器上用「设置 → 数据库备份」做一次真实的网页恢复演练：先「立即备份」，再对这份备份点「恢复」，确认能走通、能重新登录，然后需要的话按「撤销恢复」退回。
 ## 七、更新代码到服务器
 
 代码改完后，分三步：**自己电脑推送 → 服务器拉取 → 重新构建启动**。数据库、备份、附件都在数据卷里，更新不会丢。

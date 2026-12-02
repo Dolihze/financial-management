@@ -395,3 +395,15 @@ body {
 .user-chip:focus-visible {
   outline: none;
 }
+
+/* 数据库备份页的确认 / 结果弹框：说明文字里用 \n 分行，需要保留换行；弹框默认偏窄，放宽以免折行过多 */
+.restore-confirm.el-message-box,
+.restore-result.el-message-box {
+  width: 640px;
+  max-width: 92vw;
+}
+.restore-confirm .el-message-box__message p,
+.restore-result .el-message-box__message p {
+  white-space: pre-line;
+  line-height: 1.7;
+}

@@ -100,8 +100,8 @@ onBeforeUnmount(stopPolling);
     </el-alert>
 
     <template v-else>
-      <el-alert type="warning" show-icon :closable="false" style="margin-bottom: 12px" title="备份包含全部财务数据，请妥善保管">
-        下载的文件请放在安全的位置，不要通过聊天软件或邮箱随意传递。本页面只负责备份和下载，不能直接恢复；需要恢复数据时请联系运维，按部署手册在服务器上操作。
+      <el-alert type="warning" show-icon :closable="false" style="margin-bottom: 12px">
+        服务器每天自动备份一次，只保留最近一段时间的备份（默认 14 天）；附件备份只在附件存放在服务器本机（未使用 OSS）时才有。数据库备份与同一时间点的附件备份成对使用。
       </el-alert>
 
       <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 12px">
@@ -114,7 +114,7 @@ onBeforeUnmount(stopPolling);
       </div>
 
       <el-table :data="status.files" border>
-        <el-table-column label="备份时间" width="200"><template #default="{ row }">{{ when(row.createdAt) }}</template></el-table-column>
+        <el-table-column label="备份时间" width="230"><template #default="{ row }">{{ when(row.createdAt) }}</template></el-table-column>
         <el-table-column label="类型" width="100">
           <template #default="{ row }">
             <el-tag :type="row.kind === 'database' ? 'primary' : 'info'" size="small">{{ KIND_LABELS[row.kind as BackupFile['kind']] }}</el-tag>
@@ -129,9 +129,6 @@ onBeforeUnmount(stopPolling);
         </el-table-column>
         <template #empty><span>暂无备份文件</span></template>
       </el-table>
-      <div style="margin-top: 8px; color: var(--el-text-color-secondary); font-size: 12px">
-        服务器每天自动备份一次，只保留最近一段时间的备份（默认 14 天）；附件备份只在附件存放在服务器本机（未使用 OSS）时才有。数据库备份与同一时间点的附件备份成对使用。
-      </div>
     </template>
   </div>
 </template>

@@ -9,6 +9,9 @@
 # 对外只有一个入口：web 容器的 80 端口。数据库与后端都只在 compose 内部网络，不对公网开放。
 services:
   postgres:
+    # 基础文件里 postgres 带 profiles: ["local"]（仅本地联调启用），这里必须清空，否则生产编排里它默认不启动，
+    # backup / server 依赖它时会报 "depends on undefined service"。!reset 需要 docker compose v2.24 及以上
+    profiles: !reset []
     image: postgres:17
     environment:
       POSTGRES_USER: fm

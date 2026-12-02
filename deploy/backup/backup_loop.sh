@@ -37,8 +37,20 @@ backup_attachments() {
   fi
 }
 
+# 库里是否已有核心业务表（表由后端首次启动时建立）。后端还没起来或起不来时库是空的，
+# 这时备份只会得到一份被 pg_backup.sh 拒绝的空备份，并在日志里留下误导性的「备份失败」
+has_core_tables() {
+  command -v psql >/dev/null 2>&1 || return 0   # 没有 psql 就不判断，交给 pg_backup.sh 自己校验
+  n="$(psql "$DATABASE_URL" -X -A -t -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name='app_user'" 2>/dev/null || echo 0)"
+  [ "$n" = "1" ]
+}
+
 run_backup() {
   ok=1
+  if ! has_core_tables; then
+    echo "[$(date -u +%FT%TZ)] 备份失败：数据库里没有业务表（后端从未成功启动过？），请检查 server 日志；下一个周期会重试" >&2
+    return 0
+  fi
   /bin/sh /scripts/pg_backup.sh || ok=0
   backup_attachments || ok=0
   if [ "$ok" -eq 1 ]; then
@@ -48,8 +60,19 @@ run_backup() {
   fi
 }
 
-echo "[$(date -u +%FT%TZ)] 备份服务已启动：启动时先备份一次，之后每天 UTC ${HOUR}:00 备份"
-run_backup
+echo "[$(date -u +%FT%TZ)] 备份服务已启动：先等后端建好表再备份一次，之后每天 UTC ${HOUR}:00 备份"
+waited=0
+until has_core_tables; do
+  if [ "$waited" -ge 300 ]; then
+    echo "[$(date -u +%FT%TZ)] 等了 5 分钟库里仍没有业务表（后端可能没有正常启动），跳过启动时的备份；请检查 server 日志。每日定时备份不受影响" >&2
+    break
+  fi
+  sleep 10
+  waited=$((waited + 10))
+done
+if has_core_tables; then
+  run_backup
+fi
 
 LAST_DAY=""
 while true; do

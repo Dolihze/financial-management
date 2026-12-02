@@ -129,8 +129,8 @@ async function remove(r: Region) {
         </el-table>
       </div>
 
-      <!-- 分页条固定在面板底部；总数不超过一页（20 条）时整个容器不渲染，表格自动撑满到面板底部 -->
-      <div v-if="rowsOf(a).length > PAGE_SIZE" class="panel-pager">
+      <!-- 分页条固定在面板底部，只有一页时也显示 -->
+      <div class="panel-pager">
         <el-pagination
           v-model:current-page="page[a]"
           :page-size="PAGE_SIZE"

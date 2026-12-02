@@ -74,14 +74,15 @@ async function archive(id: string, name: string, version: number) {
 </script>
 
 <template>
-  <div>
+  <div class="fill-page">
     <div class="page-toolbar">
       <el-button type="primary" icon="Plus" @click="openDialog">新增账户</el-button>
       <span class="spacer" />
       <span>合计：<b>{{ formatMoney(base.totalBalance) }}</b></span>
     </div>
 
-    <el-table :data="base.accounts" border>
+    <div class="fill-table">
+    <el-table :data="base.accounts" border height="100%">
       <el-table-column prop="name" label="账户名称" width="190" />
       <el-table-column label="类型" width="110">
         <template #default="{ row }">{{ ACCOUNT_TYPE_LABELS[row.type as AccountType] }}</template>
@@ -107,6 +108,7 @@ async function archive(id: string, name: string, version: number) {
         </template>
       </el-table-column>
     </el-table>
+    </div>
 
     <el-dialog v-model="dialog" :title="editingId ? '编辑账户' : '新增账户'" width="500px" draggable destroy-on-close align-center>
       <el-form :model="form" label-width="120px">

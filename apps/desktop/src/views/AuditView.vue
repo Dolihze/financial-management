@@ -57,7 +57,7 @@ const detail = (p: unknown) => JSON.stringify(p, null, 2) ?? '';
 </script>
 
 <template>
-  <div v-loading="loading">
+  <div v-loading="loading" class="fill-page">
     <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px">
       <el-select v-model="filter.entity" clearable placeholder="全部对象" style="width: 160px" @change="search">
         <el-option v-for="(label, key) in ENTITY_LABELS" :key="key" :label="label" :value="key" />
@@ -67,7 +67,8 @@ const detail = (p: unknown) => JSON.stringify(p, null, 2) ?? '';
       </el-select>
       <el-button size="large" icon="Refresh" style="margin-left: auto; height: 40px" @click="load">刷新</el-button>
     </div>
-    <el-table :data="items" border>
+    <div class="fill-table">
+    <el-table :data="items" border height="100%">
       <el-table-column label="时间" width="250"><template #default="{ row }">{{ when(row.createdAt) }}</template></el-table-column>
       <el-table-column label="操作人" width="130"><template #default="{ row }">{{ row.actorName || '—' }}</template></el-table-column>
       <el-table-column label="对象" width="110"><template #default="{ row }">{{ ENTITY_LABELS[row.entity] ?? row.entity }}</template></el-table-column>
@@ -79,9 +80,8 @@ const detail = (p: unknown) => JSON.stringify(p, null, 2) ?? '';
       </el-table-column>
       <template #empty><span>暂无记录</span></template>
     </el-table>
-    <div v-if="total > PAGE_SIZE" style="margin-top: 12px; display: flex; justify-content: flex-end">
-      <el-pagination v-model:current-page="page" :page-size="PAGE_SIZE" :total="total" layout="total, prev, pager, next" background @current-change="load" />
     </div>
+    <el-pagination v-model:current-page="page" :page-size="PAGE_SIZE" :total="total" layout="total, prev, pager, next" background class="fill-pager" @current-change="load" />
   </div>
 </template>
 

@@ -9,7 +9,7 @@ import type { TableInstance } from 'element-plus';
 import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { api } from '@/api';
-import { DEFAULT_PAGE_SIZE, MIN_PAGE_SIZE, PAGE_SIZES } from '@/utils/pagination';
+import { DEFAULT_PAGE_SIZE, PAGE_SIZES } from '@/utils/pagination';
 import ProjectBreadcrumb from '@/components/ProjectBreadcrumb.vue';
 import { validateBatchNo } from '@/utils/batchNo';
 import { errorMessage, reportError, formatMoney } from '@/utils/format';
@@ -308,7 +308,7 @@ onMounted(load);
 </script>
 
 <template>
-  <div>
+  <div class="fill-page">
     <ProjectBreadcrumb :items="[areaCrumb, { label: rootLabel }]" />
 
     <div class="page-toolbar">
@@ -321,10 +321,12 @@ onMounted(load);
       <el-tag v-if="sealed" type="info" style="margin-left: 12px">存档只读</el-tag>
     </div>
 
+    <div class="fill-table">
     <el-table
       ref="tableRef"
       v-loading="loading"
       :data="pageRows"
+      height="100%"
       border
       row-key="id"
       :empty-text="sealed ? '暂无存档的批次。在「正在结算中」里把已走完全部流程的批次存档后会出现在这里' : '暂无批次，点击「新增批次」或通过 Excel 导入项目自动生成'"
@@ -372,17 +374,17 @@ onMounted(load);
         </template>
       </el-table-column>
     </el-table>
+    </div>
 
     <el-pagination
-      v-if="batches.length > MIN_PAGE_SIZE"
       v-model:current-page="currentPage"
       v-model:page-size="pageSize"
       :page-sizes="PAGE_SIZES"
       :total="batches.length"
       layout="total, prev, pager, next, sizes"
       background
+      class="fill-pager"
       @size-change="currentPage = 1"
-      style="margin-top: 16px; justify-content: flex-end"
     />
 
     <el-dialog v-if="!sealed" v-model="dlg.visible" :title="dlg.editing ? '编辑批次' : '新增批次'" width="560px" draggable destroy-on-close align-center :close-on-click-modal="false">

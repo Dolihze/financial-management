@@ -280,6 +280,34 @@ body {
   flex: 1;
 }
 
+/*
+ * 「表格撑满高度」的页面骨架（项目管理各级、记账流水、账户管理、用户管理、操作日志共用）：
+ *   <div class="fill-page">
+ *     工具栏 / 汇总条 / 面包屑（自然高度）
+ *     <div class="fill-table"><el-table height="100%" ... /></div>
+ *     <el-pagination class="fill-pager" ... />   （可选）
+ *   </div>
+ * el-main 是 display:block、高度来自 flex，百分比高度不可靠，所以按视口高度算：
+ * 100vh - 顶栏 60px - el-main 上下内边距 2×20px（与 RegionsView 一致）。表格数据多时在表格内部滚动，工具栏和分页始终可见。
+ */
+.fill-page {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 60px - 40px);
+  min-height: 360px;
+}
+.fill-page > * {
+  flex: none;
+}
+.fill-page > .fill-table {
+  flex: 1;
+  min-height: 0;
+}
+.fill-page > .fill-pager {
+  margin-top: 16px;
+  justify-content: flex-end;
+}
+
 .formula-bar {
   display: flex;
   align-items: center;

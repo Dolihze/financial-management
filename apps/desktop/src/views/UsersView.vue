@@ -138,11 +138,12 @@ async function resetPassword() {
 </script>
 
 <template>
-  <div v-loading="loading">
+  <div v-loading="loading" class="fill-page">
     <div style="margin-bottom: 12px">
       <el-button type="primary" icon="Plus" @click="openCreate">新增用户</el-button>
     </div>
-    <el-table :data="rows" border>
+    <div class="fill-table">
+    <el-table :data="rows" border height="100%">
       <el-table-column label="用户名" prop="username" min-width="120" />
       <el-table-column label="显示名" prop="displayName" min-width="120" />
       <el-table-column label="角色" width="200">
@@ -171,6 +172,7 @@ async function resetPassword() {
         </template>
       </el-table-column>
     </el-table>
+    </div>
 
     <el-dialog v-model="dlg.visible" :title="dlg.target ? '编辑用户' : '新增用户'" width="440px" draggable :close-on-click-modal="false">
       <el-form label-width="110px" @submit.prevent="save">

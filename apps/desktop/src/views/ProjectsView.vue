@@ -4,7 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api } from '@/api';
-import { DEFAULT_PAGE_SIZE, MIN_PAGE_SIZE, PAGE_SIZES } from '@/utils/pagination';
+import { DEFAULT_PAGE_SIZE, PAGE_SIZES } from '@/utils/pagination';
 import ProjectBreadcrumb from '@/components/ProjectBreadcrumb.vue';
 import FormulaDialog from '@/components/FormulaDialog.vue';
 import ProjectEditDialog from '@/components/ProjectEditDialog.vue';
@@ -313,7 +313,7 @@ onMounted(load);
 </script>
 
 <template>
-  <div>
+  <div class="fill-page">
     <ProjectBreadcrumb :items="crumbs" />
 
     <!-- 「去导入」放到顶部标题栏右侧 -->
@@ -342,11 +342,13 @@ onMounted(load);
       </span>
     </div>
 
+    <div class="fill-table">
     <el-table
       ref="tableRef"
       v-loading="loading"
       :data="pageRows"
       row-key="id"
+      height="100%"
       border
       class="project-table"
       empty-text="该合同下暂无项目"
@@ -399,17 +401,17 @@ onMounted(load);
         </template>
       </el-table-column>
     </el-table>
+    </div>
 
     <el-pagination
-      v-if="filtered.length > MIN_PAGE_SIZE"
       v-model:current-page="currentPage"
       v-model:page-size="pageSize"
       :page-sizes="PAGE_SIZES"
       :total="filtered.length"
       layout="total, prev, pager, next, sizes"
       background
+      class="fill-pager"
       @size-change="currentPage = 1"
-      style="margin-top: 16px; justify-content: flex-end"
     />
 
     <ProjectEditDialog v-if="!sealed" v-model="edit.visible" :project-id="edit.projectId" @saved="load" />

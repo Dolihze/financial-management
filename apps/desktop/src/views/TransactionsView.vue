@@ -450,7 +450,7 @@ onMounted(load);
 </script>
 
 <template>
-  <div>
+  <div class="fill-page">
     <div class="page-toolbar">
       <el-button type="primary" icon="Plus" @click="openDialog">记一笔</el-button>
       <div class="period-tabs">
@@ -485,7 +485,8 @@ onMounted(load);
         <b :class="s.cls">{{ formatMoney(s.value) }}</b>
       </span>
     </div>
-    <el-table :data="items" v-loading="loading" border class="tx-table" @filter-change="onFilterChange">
+    <div class="fill-table">
+    <el-table :data="items" v-loading="loading" border height="100%" class="tx-table" @filter-change="onFilterChange">
       <el-table-column prop="occurredOn" label="日期" width="137" align="left" header-align="left" />
       <el-table-column
         column-key="type"
@@ -566,8 +567,9 @@ onMounted(load);
         </template>
       </el-table-column>
     </el-table>
+    </div>
 
-    <el-pagination v-model:current-page="page.current" v-model:page-size="page.size" :page-sizes="PAGE_SIZES" :total="page.total" layout="total, prev, pager, next, sizes" style="margin-top: 16px; justify-content: flex-end" @size-change="page.current = 1" @change="load" />
+    <el-pagination v-model:current-page="page.current" v-model:page-size="page.size" :page-sizes="PAGE_SIZES" :total="page.total" layout="total, prev, pager, next, sizes" background class="fill-pager" @size-change="page.current = 1" @change="load" />
 
     <el-dialog v-model="dialog" :title="editingId ? '编辑流水' : '记一笔'" width="560px" draggable destroy-on-close align-center>
       <el-form :model="form" label-width="120px">

@@ -11,7 +11,7 @@ import type { Project } from '@fm/shared';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { api } from '@/api';
-import { DEFAULT_PAGE_SIZE, MIN_PAGE_SIZE, PAGE_SIZES } from '@/utils/pagination';
+import { DEFAULT_PAGE_SIZE, PAGE_SIZES } from '@/utils/pagination';
 import { errorMessage, reportError, formatMoney, fromCents, toCents } from '@/utils/format';
 import FormulaDialog from '@/components/FormulaDialog.vue';
 import { calcFromContractPrice, loadRates, usesSubcontractFields, type FormulaRates } from '@/utils/projectFormula';
@@ -317,7 +317,7 @@ onMounted(load);
 </script>
 
 <template>
-  <div>
+  <div class="fill-page">
     <div class="page-toolbar">
       <el-button type="primary" icon="Plus" @click="openCreate">新建项目</el-button>
       <!-- 批量计算：同一行靠右；勾选项目后按合同价与公式重算金额 -->
@@ -337,11 +337,13 @@ onMounted(load);
       </span>
     </div>
 
+    <div class="fill-table">
     <el-table
       ref="tableRef"
       v-loading="loading"
       :data="pageRows"
       row-key="id"
+      height="100%"
       border
       class="project-table"
       empty-text="暂无项目，点击「新建项目」添加"
@@ -384,17 +386,17 @@ onMounted(load);
         </template>
       </el-table-column>
     </el-table>
+    </div>
 
     <el-pagination
-      v-if="filtered.length > MIN_PAGE_SIZE"
       v-model:current-page="currentPage"
       v-model:page-size="pageSize"
       :page-sizes="PAGE_SIZES"
       :total="filtered.length"
       layout="total, prev, pager, next, sizes"
       background
+      class="fill-pager"
       @size-change="currentPage = 1"
-      style="margin-top: 16px; justify-content: flex-end"
     />
 
     <el-dialog

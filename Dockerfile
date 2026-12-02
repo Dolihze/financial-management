@@ -21,6 +21,8 @@ ENV NODE_ENV=production \
     FM_PORT=17890
 WORKDIR /app
 COPY --from=build /repo/apps/server/dist-docker/server.cjs ./server.cjs
+# 本机附件目录（仅在没配置 FM_OSS_* 时使用）：预先创建并授权给 node 用户，这样挂载命名卷时目录归属正确、可写
+RUN mkdir -p /data/attachments && chown -R node:node /data
 USER node
 EXPOSE 17890
 # 存活探针：用 node 自带的 fetch（不依赖 curl）探 /api/health。它不查库——数据库抖动不应让容器被判不健康而重启；

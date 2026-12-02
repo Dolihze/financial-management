@@ -1,0 +1,82 @@
+# 单机生产编排：后端 + Nginx + PostgreSQL（同一台服务器）+ 每日自动备份。
+# 与 docker-compose.yml 叠加使用（不要单独用），命令见 docs/deploy-single-server.md：
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# 数据都在宿主机的 Docker 数据卷里：重启容器、重新部署程序都不会丢；
+# 但「服务器本身坏了 / 硬盘坏了」数据会一起没，所以备份文件必须定期拷到别处（见文档）。
+#
+# 对外只有一个入口：web 容器的 80 端口。数据库与后端都只在 compose 内部网络，不对公网开放。
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: fm
+      # 密码来自 .env 的 FM_PG_PASSWORD；没设置则 compose 直接报错，不会用空密码启动
+      POSTGRES_PASSWORD: ${FM_PG_PASSWORD:?请在 .env 里设置 FM_PG_PASSWORD（数据库密码）}
+      POSTGRES_DB: fm
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # 不映射宿主机端口：外部（含公网）连不到数据库
+    expose:
+      - "5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fm -d fm"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    # 给数据库足够时间做完检查点再退出，避免强杀后启动时做崩溃恢复
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+  server:
+    environment:
+      # 连接容器内的数据库（覆盖 .env 里可能存在的 DATABASE_URL）。
+      # 密码里若含 @ : / # ? 等特殊字符需要 URL 编码，所以建议密码只用字母和数字
+      DATABASE_URL: postgres://fm:${FM_PG_PASSWORD}@postgres:5432/fm
+      # 没配置 FM_OSS_* 时附件写到这个目录；它挂在 attachments 数据卷上，重建容器不会丢
+      FM_ATTACHMENTS_DIR: /data/attachments
+    volumes:
+      - attachments:/data/attachments
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    # 覆盖 docker-compose.yml 里的 127.0.0.1:8080:80，让公网（或负载均衡）能访问 80 端口。
+    # !override 表示整体替换而不是追加（需要 docker compose v2.24 及以上）
+    ports: !override
+      - "80:80"
+
+  # 每日自动备份：默认每天北京时间凌晨 3 点（= UTC 19 点，见 FM_BACKUP_HOUR_UTC）调用 pg_backup.sh，容器启动时也会先备份一次。
+  # 备份文件写到 backups 数据卷，保留 FM_BACKUP_KEEP_DAYS 天。失败会在日志里留下「备份失败」，用 docker compose logs backup 查看
+  backup:
+    image: postgres:17
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://fm:${FM_PG_PASSWORD}@postgres:5432/fm
+      BACKUP_DIR: /backups
+      KEEP_DAYS: ${FM_BACKUP_KEEP_DAYS:-14}
+      # 每天几点（UTC，0-23）备份；默认 19 = 北京时间次日凌晨 3 点
+      FM_BACKUP_HOUR_UTC: ${FM_BACKUP_HOUR_UTC:-19}
+    volumes:
+      - backups:/backups
+      - ./deploy/backup:/scripts:ro
+      # 附件目录只读挂入，backup_loop.sh 会把它一并打包（未使用本机附件时该目录为空，会被跳过）
+      - attachments:/data/attachments:ro
+    entrypoint: ["/bin/sh", "/scripts/backup_loop.sh"]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+volumes:
+  pgdata:
+  backups:
+  attachments:

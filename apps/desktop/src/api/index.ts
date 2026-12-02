@@ -38,7 +38,7 @@ import { del, get, patch, post, upload } from './http';
 /** 乐观锁：所有修改 / 归档 / 删除都必须带上打开编辑页时拿到的 version（缺失后端返回 400，过期返回 409 VERSION_CONFLICT） */
 type WithVersion<T> = T & { version: number };
 
-import { openFileWithSystem, saveFileWithSystem } from './backend';
+import { getDeviceId, openFileWithSystem, saveFileWithSystem } from './backend';
 
 export { buildTimeServerUrl, getSavedServerUrl, isTauri, resolveBackendBase, saveServerUrl } from './backend';
 export { setBaseUrl, isVersionConflict } from './http';
@@ -241,7 +241,8 @@ export const api = {
   /** 认证：登录 / 刷新 / 登出不走自动刷新（auth: false），避免 401 时递归刷新 */
   auth: {
     login: (username: string, password: string, returnRefreshToken: boolean) =>
-      post<AuthResult>('/api/auth/login', { username, password, returnRefreshToken }, { auth: false }),
+      // deviceId：本机随机标识，服务器据此在同一设备重复登录时撤销旧会话（见 backend.ts 的 getDeviceId）
+      post<AuthResult>('/api/auth/login', { username, password, returnRefreshToken, deviceId: getDeviceId() }, { auth: false }),
     refresh: (refreshToken?: string) =>
       post<AuthResult>('/api/auth/refresh', refreshToken ? { refreshToken } : {}, { auth: false }),
     logout: (refreshToken?: string) => post<{ ok: boolean }>('/api/auth/logout', refreshToken ? { refreshToken } : {}, { auth: false }),

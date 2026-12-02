@@ -57,6 +57,35 @@ export function resolveBackendBase(): string | null {
   });
 }
 
+/** 本机设备标识的存储键 */
+const DEVICE_ID_KEY = 'fm_device_id';
+
+/** 随机设备标识：优先 crypto.randomUUID，不可用（非安全上下文，如 http 访问）时退回 getRandomValues */
+function randomDeviceId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * 本机的设备标识（第一次调用时生成并存进 localStorage，之后一直沿用）。
+ * 只用于服务器去重：同一账号在同一设备重复登录时，旧会话被撤销、不重复计入「在线设备数」。
+ * 它不是安全凭证；清除浏览器数据或换浏览器会得到新标识（算作新设备）。
+ * localStorage 不可用（隐私模式等）时返回 undefined：登录不带它，行为与以前一致。
+ */
+export function getDeviceId(): string | undefined {
+  try {
+    const saved = localStorage.getItem(DEVICE_ID_KEY);
+    if (saved && /^[A-Za-z0-9_-]{8,64}$/.test(saved)) return saved;
+    const id = randomDeviceId();
+    localStorage.setItem(DEVICE_ID_KEY, id);
+    return id;
+  } catch {
+    return undefined;
+  }
+}
+
 /** 文件名放进 HTTP 头需要 ASCII：用 encodeURIComponent 编码，Rust 侧解码 */
 const nameHeader = (fileName: string) => ({ 'x-file-name': encodeURIComponent(fileName) });
 

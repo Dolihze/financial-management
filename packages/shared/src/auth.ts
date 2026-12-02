@@ -44,7 +44,7 @@ export interface CurrentUser {
 /** 用户管理列表里的用户 */
 export interface UserAccount extends CurrentUser {
   active: boolean;
-  /** 在线会话数（未过期未撤销） */
+  /** 在线会话数（未过期未撤销，且最近约 20 分钟内有活动；直接关窗口的会话过一会儿就不再计入） */
   sessionCount: number;
   /** 当前是否因连续输错密码被临时锁定（管理员可手动解锁） */
   locked: boolean;

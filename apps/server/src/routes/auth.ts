@@ -2,7 +2,7 @@ import { USER_ROLES } from '@fm/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { access, actorOf } from '../auth/plugin';
-import type { AuthService, Tokens } from '../auth/authService';
+import { DEVICE_ID_PATTERN, type AuthService, type Tokens } from '../auth/authService';
 import { RateLimiter } from '../auth/rateLimiter';
 import { REFRESH_TTL_MS } from '../auth/tokens';
 import { AppError } from '../utils';
@@ -15,7 +15,9 @@ const loginSchema = z.object({
   username: z.string().trim().min(1).max(50),
   password: z.string().min(1).max(128),
   /** 桌面端（不方便用 Cookie）声明要在响应体里拿到 refresh token */
-  returnRefreshToken: z.boolean().optional()
+  returnRefreshToken: z.boolean().optional(),
+  /** 客户端生成并保存的随机设备标识：同一设备再次登录时撤销旧会话（可选；不带 = 未知设备，不去重） */
+  deviceId: z.string().regex(DEVICE_ID_PATTERN).optional()
 });
 
 const refreshSchema = z.object({
@@ -97,12 +99,12 @@ export function registerAuthRoutes(app: FastifyInstance, auth: AuthService, opts
     return tokens.result;
   };
 
-  const clientOf = (req: FastifyRequest) => ({ userAgent: String(req.headers['user-agent'] ?? '') });
+  const clientOf = (req: FastifyRequest, deviceId?: string) => ({ userAgent: String(req.headers['user-agent'] ?? ''), deviceId });
 
   app.post('/api/auth/login', { config: access('public') }, async (req, reply) => {
     throttle(loginLimiter, req, reply);
     const body = loginSchema.parse(req.body);
-    const tokens = await auth.login(body.username, body.password, clientOf(req));
+    const tokens = await auth.login(body.username, body.password, clientOf(req, body.deviceId));
     return respond(reply, tokens, body.returnRefreshToken);
   });
 

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MAX_SESSIONS_PER_USER } from '@fm/shared';
-import { MAX_FAILED_ATTEMPTS } from './auth/authService';
+import { MAX_FAILED_ATTEMPTS, ONLINE_WINDOW_MS } from './auth/authService';
 import { buildTestApp, TEST_PASSWORD, type TestApp } from './testing/app';
 import { sql } from './testing/sql';
 
@@ -146,6 +146,123 @@ describe('在线会话上限（每个账号 5 个）', () => {
     expect(rs.every((r) => r.statusCode === 200)).toBe(true);
     const alive = (await sql(ctx.db, "SELECT COUNT(*) AS n FROM auth_session s JOIN app_user u ON u.id = s.user_id WHERE u.username='zhang' AND s.revoked_at IS NULL").get()) as { n: number };
     expect(alive.n).toBeLessThanOrEqual(MAX_SESSIONS_PER_USER);
+  });
+});
+
+describe('在线设备数（用户管理列表）', () => {
+  const onlineOf = async (username: string) =>
+    ((await ctx.injectAs(ctx.adminToken, { url: '/api/users' })).json() as Array<{ username: string; sessionCount: number }>).find(
+      (u) => u.username === username
+    )!.sessionCount;
+
+  it('只统计最近有活动的会话：直接关窗口（没登出）的会话过了窗口期不再计入；登出的立即不计入', async () => {
+    await ctx.loginAs('user', 'zhang');
+    const a = await login('zhang');
+    const b = await login('zhang');
+    const c = await login('zhang');
+    expect(await onlineOf('zhang')).toBe(4); // loginAs 也登录过一次
+
+    // 模拟其中两个会话的客户端早已关闭：最后活动时间超过窗口
+    const stale = new Date(Date.now() - ONLINE_WINDOW_MS - 60_000).toISOString();
+    await sql(
+      ctx.db,
+      `UPDATE auth_session SET last_used_at = ? WHERE id IN (
+         SELECT s.id FROM auth_session s JOIN app_user u ON u.id = s.user_id
+         WHERE u.username = 'zhang' ORDER BY s.seq LIMIT 2)`
+    ).run(stale);
+    expect(await onlineOf('zhang')).toBe(2);
+
+    // 仍活跃的会话主动登出：立即不计入
+    await anon({ method: 'POST', url: '/api/auth/logout', payload: {}, cookies: { fm_refresh: cookieOf(c)! } });
+    expect(await onlineOf('zhang')).toBe(1);
+    void a; void b;
+  });
+
+  it('过了窗口期的会话没有被撤销：客户端再次用 refresh token 回来仍能恢复登录，并重新计入在线', async () => {
+    await ctx.loginAs('user', 'zhang');
+    const res = await login('zhang');
+    const stale = new Date(Date.now() - ONLINE_WINDOW_MS - 60_000).toISOString();
+    await sql(ctx.db, "UPDATE auth_session SET last_used_at = ? WHERE user_id = (SELECT id FROM app_user WHERE username = 'zhang')").run(stale);
+    expect(await onlineOf('zhang')).toBe(0);
+
+    const back = await anon({ method: 'POST', url: '/api/auth/refresh', payload: {}, cookies: { fm_refresh: cookieOf(res)! } });
+    expect(back.statusCode).toBe(200);
+    expect(await onlineOf('zhang')).toBe(1);
+  });
+});
+
+describe('设备标识（同一设备重复登录只保留一个会话）', () => {
+  const DEV_A = 'device-aaaaaaaa-0001';
+  const DEV_B = 'device-bbbbbbbb-0002';
+  const aliveOf = async (username: string) =>
+    (
+      (await sql(
+        ctx.db,
+        "SELECT COUNT(*) AS n FROM auth_session s JOIN app_user u ON u.id = s.user_id WHERE u.username = ? AND s.revoked_at IS NULL"
+      ).get(username)) as { n: number }
+    ).n;
+  /** 清掉某用户 loginAs 创建时留下的会话，只看本用例里的登录（不碰管理员的会话） */
+  const clearSessionsOf = (username: string) =>
+    sql(ctx.db, 'UPDATE auth_session SET revoked_at = ? WHERE user_id = (SELECT id FROM app_user WHERE username = ?)').run(new Date().toISOString(), username);
+
+  it('同一设备再次登录：旧会话立即撤销（access / refresh 都失效），新会话可用，库里只剩一个有效会话', async () => {
+    await ctx.loginAs('user', 'zhang');
+    await clearSessionsOf('zhang');
+    const first = await login('zhang', TEST_PASSWORD, { deviceId: DEV_A });
+    const second = await login('zhang', TEST_PASSWORD, { deviceId: DEV_A });
+    expect(first.statusCode).toBe(200);
+    expect(second.statusCode).toBe(200);
+
+    expect((await ctx.injectAs(first.json().accessToken, { url: '/api/auth/me' })).statusCode).toBe(401);
+    expect((await anon({ method: 'POST', url: '/api/auth/refresh', payload: {}, cookies: { fm_refresh: cookieOf(first)! } })).statusCode).toBe(401);
+    expect((await ctx.injectAs(second.json().accessToken, { url: '/api/auth/me' })).statusCode).toBe(200);
+    expect(await aliveOf('zhang')).toBe(1);
+  });
+
+  it('不同设备互不影响；多次重复登录后在线设备数 = 设备数', async () => {
+    await ctx.loginAs('user', 'zhang');
+    await clearSessionsOf('zhang');
+    const a1 = await login('zhang', TEST_PASSWORD, { deviceId: DEV_A });
+    const b1 = await login('zhang', TEST_PASSWORD, { deviceId: DEV_B });
+    for (let i = 0; i < 4; i++) await login('zhang', TEST_PASSWORD, { deviceId: DEV_A });
+    // 设备 B 的会话没被设备 A 的重复登录牵连
+    expect((await ctx.injectAs(b1.json().accessToken, { url: '/api/auth/me' })).statusCode).toBe(200);
+    expect((await ctx.injectAs(a1.json().accessToken, { url: '/api/auth/me' })).statusCode).toBe(401);
+    expect(await aliveOf('zhang')).toBe(2);
+    const list = (await ctx.injectAs(ctx.adminToken, { url: '/api/users' })).json() as Array<{ username: string; sessionCount: number }>;
+    expect(list.find((u) => u.username === 'zhang')!.sessionCount).toBe(2);
+  });
+
+  it('不同账号在同一设备上登录互不影响（去重按「用户 + 设备」）', async () => {
+    await ctx.loginAs('user', 'zhang');
+    await ctx.loginAs('user', 'li');
+    const z = await login('zhang', TEST_PASSWORD, { deviceId: DEV_A });
+    await login('li', TEST_PASSWORD, { deviceId: DEV_A });
+    expect((await ctx.injectAs(z.json().accessToken, { url: '/api/auth/me' })).statusCode).toBe(200);
+  });
+
+  it('不带 deviceId（旧客户端 / localStorage 不可用）：不去重，行为与以前一致', async () => {
+    await ctx.loginAs('user', 'zhang');
+    await clearSessionsOf('zhang');
+    await login('zhang');
+    await login('zhang');
+    await login('zhang');
+    expect(await aliveOf('zhang')).toBe(3);
+  });
+
+  it('deviceId 格式不合法：400（限长限字符，不会把任意内容写进库）', async () => {
+    await ctx.loginAs('user', 'zhang');
+    expect((await login('zhang', TEST_PASSWORD, { deviceId: 'short' })).statusCode).toBe(400);
+    expect((await login('zhang', TEST_PASSWORD, { deviceId: 'x'.repeat(65) })).statusCode).toBe(400);
+    expect((await login('zhang', TEST_PASSWORD, { deviceId: "abc'; DROP TABLE auth_session;--" })).statusCode).toBe(400);
+  });
+
+  it('同一设备并发登录多次：仍只保留一个有效会话', async () => {
+    await ctx.loginAs('user', 'zhang');
+    await clearSessionsOf('zhang');
+    const rs = await Promise.all(Array.from({ length: 8 }, () => login('zhang', TEST_PASSWORD, { deviceId: DEV_A })));
+    expect(rs.every((r) => r.statusCode === 200)).toBe(true);
+    expect(await aliveOf('zhang')).toBe(1);
   });
 });
 

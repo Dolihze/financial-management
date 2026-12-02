@@ -310,5 +310,15 @@ export const migrations: Migration[] = [
       ALTER TABLE audit_log ADD COLUMN actor_name TEXT NOT NULL DEFAULT '';
       CREATE INDEX idx_audit_actor ON audit_log(actor_id);
     `
+  },
+  {
+    version: 3,
+    name: 'auth_session_device',
+    sql: `
+      -- 客户端生成并保存的随机设备标识（只用于去重：同一设备再次登录时撤销它的旧会话），不是安全凭证。
+      -- 旧会话没有设备标识，取空串（空串表示「未知设备」，不参与去重）。
+      ALTER TABLE auth_session ADD COLUMN device_id TEXT NOT NULL DEFAULT '';
+      CREATE INDEX idx_auth_session_device ON auth_session(user_id, device_id) WHERE revoked_at IS NULL AND device_id <> '';
+    `
   }
 ];

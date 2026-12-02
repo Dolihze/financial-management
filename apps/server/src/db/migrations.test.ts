@@ -127,6 +127,23 @@ describe('PostgreSQL 初始 schema', () => {
     expect(await db.get('SELECT COUNT(*) AS n FROM app_user')).toEqual({ n: 0 });
   });
 
+  it('v3 从 v2 升级：已有登录会话不丢，新增的设备标识列取默认空串（未知设备）', async () => {
+    t = await createTestDb({ migrate: false });
+    const { db } = t;
+    await db.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)');
+    for (const m of migrations.filter((x) => x.version <= 2)) {
+      await db.exec(m.sql);
+      await db.run('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)', m.version, m.name, NOW);
+    }
+    await db.run(`INSERT INTO app_user (id,username,display_name,role,password_hash,created_at,updated_at) VALUES ('u1','alice','alice','admin','h',?,?)`, NOW, NOW);
+    await db.run(`INSERT INTO auth_session (id,user_id,refresh_hash,created_at,last_used_at,expires_at) VALUES ('s1','u1','hh',?,?,?)`, NOW, NOW, NOW);
+
+    await runMigrations(db);
+
+    expect(await db.get('SELECT MAX(version) AS v FROM schema_migrations')).toEqual({ v: Math.max(...migrations.map((m) => m.version)) });
+    expect(await db.get("SELECT user_id, refresh_hash, device_id FROM auth_session WHERE id = 's1'")).toEqual({ user_id: 'u1', refresh_hash: 'hh', device_id: '' });
+  });
+
   it('用户名不区分大小写唯一；角色只允许 admin / user；refresh 哈希唯一', async () => {
     t = await createTestDb();
     const { db } = t;

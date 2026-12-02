@@ -26,6 +26,8 @@ import {
 /** 连续输错密码的锁定策略：5 次后锁 15 分钟 */
 export const MAX_FAILED_ATTEMPTS = 5;
 export const LOCK_MINUTES = 15;
+/** 会话最近活动在此窗口内才算「在线」；必须大于 access token 有效期（15 分钟），见 USER_SELECT 的说明 */
+export const ONLINE_WINDOW_MS = 20 * 60 * 1000;
 
 interface UserRow {
   id: string;
@@ -56,7 +58,15 @@ const BAD_REFRESH = () => new AppError('登录已失效，请重新登录', 401,
 /** 登录请求带来的环境信息（只用于会话记录，不参与校验） */
 export interface ClientInfo {
   userAgent?: string;
+  /**
+   * 客户端生成并保存的随机设备标识（只用于去重，不是安全凭证）。
+   * 同一账号同一设备再次登录时，撤销该设备的旧会话；缺省 / 空串 = 未知设备，不参与去重。
+   */
+  deviceId?: string;
 }
+
+/** 设备标识的合法形态：客户端生成的 UUID 之类，限长、限字符（也用于路由层校验） */
+export const DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 
 export interface Tokens {
   result: AuthResult;
@@ -112,6 +122,8 @@ export class AuthService {
       await tx.run('UPDATE app_user SET failed_attempts = 0, locked_until = NULL WHERE id = ?', row.id);
       // 先锁住用户行：同一账号并发登录时，「超出上限就挤掉最早的」按顺序执行，不会都看到旧的会话数
       await tx.get('SELECT id FROM app_user WHERE id = ? FOR UPDATE', row.id);
+      // 同一设备重复登录（含直接关窗口后再登录）：撤销它的旧会话，在线设备数不会因此增加
+      await this.revokeDeviceSessions(tx, row.id, client.deviceId);
       await this.enforceSessionCap(tx, row.id);
       const tokens = await this.createSession(tx, row, client);
       await writeAudit(tx, { id: row.id, name: row.username }, 'user', row.id, 'login', {});
@@ -128,6 +140,15 @@ export class AuthService {
              locked_until    = CASE WHEN failed_attempts + 1 >= ? THEN ? ELSE locked_until END
        WHERE id = ?`,
       MAX_FAILED_ATTEMPTS, MAX_FAILED_ATTEMPTS, lockUntil, row.id
+    );
+  }
+
+  /** 撤销该用户在同一设备上仍有效的会话（deviceId 为空 = 未知设备，什么都不做） */
+  private async revokeDeviceSessions(tx: Queryable, userId: string, deviceId: string | undefined): Promise<void> {
+    if (!deviceId) return;
+    await tx.run(
+      "UPDATE auth_session SET revoked_at = ? WHERE user_id = ? AND device_id = ? AND device_id <> '' AND revoked_at IS NULL",
+      nowIso(), userId, deviceId
     );
   }
 
@@ -150,10 +171,10 @@ export class AuthService {
     const refreshToken = newRefreshToken();
     const now = nowIso();
     await tx.run(
-      `INSERT INTO auth_session (id, user_id, refresh_hash, created_at, last_used_at, expires_at, user_agent)
-       VALUES (?,?,?,?,?,?,?)`,
+      `INSERT INTO auth_session (id, user_id, refresh_hash, created_at, last_used_at, expires_at, user_agent, device_id)
+       VALUES (?,?,?,?,?,?,?,?)`,
       sessionId, user.id, hashRefreshToken(refreshToken), now, now,
-      new Date(Date.now() + REFRESH_TTL_MS).toISOString(), (client.userAgent ?? '').slice(0, 300)
+      new Date(Date.now() + REFRESH_TTL_MS).toISOString(), (client.userAgent ?? '').slice(0, 300), client.deviceId ?? ''
     );
     return { result: await this.buildResult(user, sessionId), refreshToken };
   }
@@ -255,9 +276,22 @@ export class AuthService {
 
   // ---------- 用户管理（管理员） ----------
 
+  /**
+   * 「在线设备数」：未撤销、未过期，且最近 ONLINE_WINDOW_MS 内有过活动的会话。
+   * 直接关窗口不会通知服务器，会话在库里仍有效（refresh token 30 天），所以不能只数「没被撤销」，
+   * 否则数字只增不减。活跃客户端至少每 15 分钟（access token 有效期）刷新一次并更新 last_used_at，
+   * 窗口取得比它大，活跃用户不会被误判为离线。
+   */
   private static readonly USER_SELECT = `
-    SELECT u.*, (SELECT COUNT(*) FROM auth_session s WHERE s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > ?) AS session_count
+    SELECT u.*, (
+      SELECT COUNT(*) FROM auth_session s
+      WHERE s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > ? AND s.last_used_at > ?
+    ) AS session_count
     FROM app_user u`;
+
+  private static onlineSince(): string {
+    return new Date(Date.now() - ONLINE_WINDOW_MS).toISOString();
+  }
 
   private static toAccount(r: UserRow & { session_count: number }): UserAccount {
     return {
@@ -274,13 +308,13 @@ export class AuthService {
   async listUsers(): Promise<UserAccount[]> {
     const rows = await this.db.all<UserRow & { session_count: number }>(
       `${AuthService.USER_SELECT} ORDER BY u.created_at, u.seq`,
-      nowIso()
+      nowIso(), AuthService.onlineSince()
     );
     return rows.map(AuthService.toAccount);
   }
 
   private async getUser(id: string): Promise<UserAccount> {
-    const row = await this.db.get<UserRow & { session_count: number }>(`${AuthService.USER_SELECT} WHERE u.id = ?`, nowIso(), id);
+    const row = await this.db.get<UserRow & { session_count: number }>(`${AuthService.USER_SELECT} WHERE u.id = ?`, nowIso(), AuthService.onlineSince(), id);
     if (!row) throw new AppError('用户不存在', 404, 'NOT_FOUND');
     return AuthService.toAccount(row);
   }

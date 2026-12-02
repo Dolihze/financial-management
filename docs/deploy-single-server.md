@@ -167,6 +167,18 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
 
 `backup` 容器启动后会**先等后端建好业务表再备份一次**，之后**每天北京时间凌晨 3 点**（UTC 19 点，`FM_BACKUP_HOUR_UTC` 可改）备份，保留 `FM_BACKUP_KEEP_DAYS`（默认 14）天。数据库备份和附件备份（未使用 OSS 时）成对产生。
 
+### 在网页上备份和下载（管理员）
+
+登录后进入 **设置 → 数据库备份**（仅管理员可见）：
+
+- **立即备份**：点一下，服务器上的 `backup` 容器几秒内开始备份，完成后自动出现在列表里（页面会自动刷新）。
+- **下载**：每个备份文件右侧的「下载」按钮，保存到你自己的电脑。这就是最简单的**异地备份**：建议每周至少下载一次最新的「数据库」备份（附件备份在使用服务器本机存储时也一并下载）。
+- 页面只负责备份和下载，**不提供恢复**：恢复会替换整个数据库，误点代价太大，所以恢复仍按下面「六、恢复」在服务器上操作。
+- 每次「请求立即备份」和「下载」都会记入「设置 → 操作日志」（对象：数据库备份）。
+- 这个功能依赖 `docker-compose.prod.yml` 给 `server` 容器挂载的备份卷和 `FM_BACKUP_DIR`；页面提示「服务器没有启用备份功能」说明没有用这个编排启动。
+
+> **从旧版本升级时**：`backup_loop.sh` 与编排文件都变了，更新后请执行 `git pull && dc up -d --build --force-recreate backup server`（见「七、更新代码到服务器」），备份容器重启时会自动给请求目录开放写权限。
+
 ```bash
 # 查看是否成功：应看到「备份成功」；失败会看到「备份失败」
 docker compose -f docker-compose.yml -f docker-compose.prod.yml logs --tail 50 backup
@@ -181,6 +193,8 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml exec backup /bin
 ### 异地备份（强烈建议，每周至少一次）
 
 备份只在这台服务器上不算备份。可选做法（按易用程度）：
+
+**做法 0（最简单）：在网页「设置 → 数据库备份」里点「下载」**，见上一小节。下面的做法 A/B/C 在页面不可用或想自动化时再用。
 
 **做法 A：用 Workbench 文件管理下载（不需要本机 SSH）。**
 先在服务器上把备份卷复制到普通目录：

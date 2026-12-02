@@ -74,15 +74,44 @@ if has_core_tables; then
   run_backup
 fi
 
+# 「立即备份」请求：管理员在网页上点按钮时，后端往 $BACKUP_DIR/.requests/ 写一个空的 *.req 文件。
+# 这里每 2 秒看一眼；有请求就先把请求文件全部删掉（合并：同时来多个只备份一次；备份期间新来的请求会触发下一次），再备份。
+REQ_DIR="$BACKUP_DIR/.requests"
+# 备份卷由本容器（root）创建，而后端以非 root 的 node 用户运行：请求目录必须由这里创建并开放写权限，
+# 否则后端写不进去（已存在的旧卷也一样，Dockerfile 里预建目录的授权对已存在的卷不生效）。
+# 备份文件本身仍是 root 的 0644，后端只能读、不能改或删。
+mkdir -p "$REQ_DIR" 2>/dev/null || true
+chmod 1777 "$REQ_DIR" 2>/dev/null || true
+
+take_requests() {
+  found=0
+  for f in "$REQ_DIR"/*.req; do
+    [ -e "$f" ] || continue
+    rm -f "$f" && found=1
+  done
+  [ "$found" -eq 1 ]
+}
+
 LAST_DAY=""
+tick=0
 while true; do
-  # 每 60 秒醒来检查一次；同一天只跑一次
-  sleep 60
-  NOW_HOUR="$(date -u +%H | sed 's/^0//')"
-  [ -n "$NOW_HOUR" ] || NOW_HOUR=0
-  TODAY="$(date -u +%Y%m%d)"
-  if [ "$NOW_HOUR" -eq "$HOUR" ] && [ "$TODAY" != "$LAST_DAY" ]; then
-    LAST_DAY="$TODAY"
+  sleep 2
+  tick=$((tick + 1))
+
+  if take_requests; then
+    echo "[$(date -u +%FT%TZ)] 收到管理员的立即备份请求"
     run_backup
+  fi
+
+  # 每 30 次（约 60 秒）检查一次是否到了每日备份的整点；同一天只跑一次
+  if [ "$tick" -ge 30 ]; then
+    tick=0
+    NOW_HOUR="$(date -u +%H | sed 's/^0//')"
+    [ -n "$NOW_HOUR" ] || NOW_HOUR=0
+    TODAY="$(date -u +%Y%m%d)"
+    if [ "$NOW_HOUR" -eq "$HOUR" ] && [ "$TODAY" != "$LAST_DAY" ]; then
+      LAST_DAY="$TODAY"
+      run_backup
+    fi
   fi
 done

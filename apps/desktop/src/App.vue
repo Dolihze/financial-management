@@ -168,7 +168,8 @@ const menus: MenuItem[] = [
       { path: '/settings/regions', title: '区域管理' },
       // 以下两项仅管理员可见（见 visibleMenus）
       { path: '/settings/users', title: '用户管理', permission: 'user:manage' },
-      { path: '/settings/audit', title: '操作日志', permission: 'user:manage' }
+      { path: '/settings/audit', title: '操作日志', permission: 'user:manage' },
+      { path: '/settings/backup', title: '数据库备份', permission: 'user:manage' }
     ]
   }
 ];

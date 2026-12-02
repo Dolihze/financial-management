@@ -17,13 +17,13 @@ const filter = reactive({ entity: '', action: '' });
 
 const ENTITY_LABELS: Record<string, string> = {
   account: '账户', tx: '流水', category: '分类', counterparty: '往来单位', batch: '批次', contract: '合同',
-  project: '项目', region: '地市', import_batch: '流水导入', user: '用户'
+  project: '项目', region: '地市', import_batch: '流水导入', user: '用户', backup: '数据库备份'
 };
 const ACTION_LABELS: Record<string, string> = {
   create: '新增', update: '修改', delete: '删除', archive: '归档', seal: '存档', unseal: '取消存档', attach: '上传文件',
   detach: '删除文件', adjust_amount: '调整金额', batch_recalc: '批量计算', commit: '导入', revert: '撤销导入', restore: '恢复',
   import_create: '导入新增', import_update: '导入更新', login: '登录', change_password: '修改密码', reset_password: '重置密码', unlock: '解锁账号',
-  bootstrap_admin: '初始化管理员'
+  bootstrap_admin: '初始化管理员', download: '下载备份', request: '请求立即备份'
 };
 
 async function load() {

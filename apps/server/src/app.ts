@@ -15,6 +15,7 @@ import { registerAccountRoutes } from './routes/accounts';
 import { registerAttachmentRoutes } from './routes/attachments';
 import { registerAuditRoutes } from './routes/audit';
 import { registerAuthRoutes } from './routes/auth';
+import { registerBackupRoutes } from './routes/backups';
 import { registerBatchRoutes } from './routes/batches';
 import { registerCategoryRoutes } from './routes/categories';
 import { registerContractRoutes } from './routes/contracts';
@@ -26,6 +27,7 @@ import { registerRegionRoutes } from './routes/regions';
 import { registerTransactionRoutes } from './routes/transactions';
 import { AccountService } from './services/accountService';
 import { AttachmentService } from './services/attachmentService';
+import { BackupService } from './services/backupService';
 import { BatchService } from './services/batchService';
 import { LocalBlobStore } from './services/blobStore';
 import { CategoryService } from './services/categoryService';
@@ -45,6 +47,7 @@ export interface Services {
   auth: AuthService;
   accounts: AccountService;
   attachments: AttachmentService;
+  backups: BackupService;
   batches: BatchService;
   categories: CategoryService;
   contracts: ContractService;
@@ -79,6 +82,7 @@ export async function buildApp(
     auth: new AuthService(db, parseJwtSecret(config.jwtSecret)),
     accounts: new AccountService(db),
     attachments: new AttachmentService(db, store),
+    backups: new BackupService(db, config.backupDir),
     batches: new BatchService(db),
     categories: new CategoryService(db),
     contracts: new ContractService(db),
@@ -150,6 +154,7 @@ export async function buildApp(
 
   registerAuthRoutes(app, services.auth, { secureCookie: config.secureCookie, ...(config.authRateLimit ? { rateLimit: config.authRateLimit } : {}) });
   registerAuditRoutes(app, db);
+  registerBackupRoutes(app, services.backups);
   registerAccountRoutes(app, services);
   registerBatchRoutes(app, services);
   registerCategoryRoutes(app, services);

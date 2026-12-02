@@ -86,6 +86,7 @@ export const router = createRouter({
     { path: '/settings/regions', name: 'regions', component: () => import('@/views/RegionsView.vue'), meta: { title: '区域管理' } },
     { path: '/settings/users', name: 'users', component: () => import('@/views/UsersView.vue'), meta: { title: '用户管理', permission: 'user:manage' } },
     { path: '/settings/audit', name: 'audit', component: () => import('@/views/AuditView.vue'), meta: { title: '操作日志', permission: 'user:manage' } },
+    { path: '/settings/backup', name: 'backup', component: () => import('@/views/BackupView.vue'), meta: { title: '数据库备份', permission: 'user:manage' } },
     // 兼容旧路径
     { path: '/accounts', redirect: '/settings/accounts' }
   ]

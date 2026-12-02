@@ -40,6 +40,11 @@ export interface AppConfig {
   blobStore?: BlobStore;
   /** 本地目录存储的目录。仅在没有 blobStore 时使用；多实例部署必须改用对象存储 */
   attachmentsDir?: string;
+  /**
+   * 备份文件所在目录（环境变量 FM_BACKUP_DIR）。单机部署里由 backup 容器写入、server 容器共享挂载。
+   * 不设置 = 管理员「数据库备份」页面显示未启用（开发 / 托管 RDS 部署不需要）。
+   */
+  backupDir?: string;
 }
 
 /** 附件目录的默认位置：数据目录下的 attachments（开发库）或 attachments-demo（演示库）；可用 FM_ATTACHMENTS_DIR 覆盖 */
@@ -179,6 +184,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     secureCookie: process.env.FM_COOKIE_SECURE === '1',
     trustProxy: process.env.FM_TRUST_PROXY === '1',
     corsOrigins: parseCorsOrigins(process.env.FM_CORS_ORIGINS),
+    ...(process.env.FM_BACKUP_DIR?.trim() ? { backupDir: process.env.FM_BACKUP_DIR.trim() } : {}),
     ...(storage.kind === 'oss' ? { blobStore: new S3BlobStore(storage.options) } : {}),
     ...overrides
   };

@@ -43,8 +43,12 @@ services:
       DATABASE_URL: postgres://fm:${FM_PG_PASSWORD}@postgres:5432/fm
       # 没配置 FM_OSS_* 时附件写到这个目录；它挂在 attachments 数据卷上，重建容器不会丢
       FM_ATTACHMENTS_DIR: /data/attachments
+      # 管理员「设置 → 数据库备份」页面读取备份文件的目录（与 backup 容器共享同一个 backups 卷）
+      FM_BACKUP_DIR: /data/backups
     volumes:
       - attachments:/data/attachments
+      # 后端只列出 / 下载备份，并在 .requests/ 下写空文件通知 backup 容器「立即备份」，从不修改或删除备份文件
+      - backups:/data/backups
     depends_on:
       postgres:
         condition: service_healthy

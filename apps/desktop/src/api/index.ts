@@ -268,6 +268,15 @@ export const api = {
       get<{ total: number; items: AuditEntry[] }>('/api/audit', { ...q })
   },
 
+  /** 数据库备份（仅管理员）：备份由服务器上的 backup 容器产生，这里只列出、下载、请求立即备份 */
+  backups: {
+    list: () => get<BackupStatus>('/api/backups'),
+    /** 请求备份容器立刻备份一次（异步，稍后刷新列表即可看到新文件） */
+    run: () => post<{ requestId: string }>('/api/backups/run'),
+    /** 下载一个备份文件：带登录态取回再交给系统保存（不能用链接直接导航，会 401） */
+    download: async (name: string) => saveFileWithSystem(await get<Blob>(`/api/backups/${encodeURIComponent(name)}/file`), name)
+  },
+
   imports: {
     /** 下载流水导入模板（同上，走带登录态的请求） */
     downloadTemplate: async () => saveFileWithSystem(await get<Blob>('/api/imports/template'), '流水导入模板.xlsx'),
@@ -278,6 +287,20 @@ export const api = {
     revert: (id: string) => post<ImportBatch>(`/api/imports/${id}/revert`)
   }
 };
+
+/** 一个备份文件：database = 数据库（.dump），attachments = 附件打包（.tar.gz，仅未使用 OSS 时有） */
+export interface BackupFile {
+  name: string;
+  kind: 'database' | 'attachments';
+  size: number;
+  createdAt: string;
+}
+
+export interface BackupStatus {
+  /** false = 服务器没有配置 FM_BACKUP_DIR（未启用备份功能） */
+  enabled: boolean;
+  files: BackupFile[];
+}
 
 /** 审计日志一条（旧数据没有操作人，actorName 为空串） */
 export interface AuditEntry {

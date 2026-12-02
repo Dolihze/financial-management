@@ -160,7 +160,14 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
 ### 8. 访问与首次登录
 
 - 浏览器打开 `http://服务器公网IP`，用户名 `admin`，密码是 `FM_BOOTSTRAP_ADMIN_PASSWORD` 的值。忘了可执行 `grep '^FM_BOOTSTRAP_ADMIN_PASSWORD=' /opt/fm/.env` 查看。
-- 登录后在「用户」里创建日常使用的账号；管理员账号只做管理。创建后可以把 `.env` 里的 `FM_BOOTSTRAP_ADMIN_PASSWORD` 删掉。
+- 登录后在「用户」里创建日常使用的账号；管理员账号只做管理。
+- **改密码不会改 `.env`**：在系统里改了管理员密码，只更新数据库里的密码哈希，`.env` 里的 `FM_BOOTSTRAP_ADMIN_PASSWORD` 仍是旧值。系统只在「用户表为空」时才读它（首次启动创建管理员一次），之后它不起任何作用，只是多留了一份旧密码。建议登录并改密码后删掉这一行（可重复执行，输出 `0` 表示已经没有）：
+
+  ```bash
+  cd /opt/fm && sed -i '/^FM_BOOTSTRAP_ADMIN_PASSWORD=/d' .env && grep -c 'FM_BOOTSTRAP_ADMIN_PASSWORD' .env
+  ```
+
+  删除后不用重启，也不影响登录。注意：`.env` 里这份被删后，管理员密码就只存在于你的记忆 / 密码管理器里，请自己保管好。
 - 连续输错密码 5 次会锁定 15 分钟。
 
 ## 五、自动备份
@@ -266,7 +273,30 @@ dc exec postgres psql -U fm -d postgres -c "ALTER DATABASE fm_old_20261202t06114
 dc exec postgres psql -U fm -d postgres -c "ALTER DATABASE fm WITH ALLOW_CONNECTIONS true"
 ```
 
-后端的连接会自动重连到换回来的库，不需要重启。确认没问题后，旧库用完可以删掉释放磁盘（**确认不再需要再删**）：`DROP DATABASE fm_discarded`、`DROP DATABASE fm_old_...`。`fm_old_*` 会随每次恢复增加，用不上的定期清理即可。
+后端的连接会自动重连到换回来的库，不需要重启。确认没问题后，旧库用完可以删掉释放磁盘，见下面「清理旧库」。
+
+### 清理旧库（释放磁盘）
+
+每次网页恢复都会留下一个 `fm_old_<时间>` 旧库作为还原点，不会自动删除。每个只和数据库本身一样大（现在几 MB），**不占多少空间，留着也行**；数据变大后再清理。
+
+**网页上没有删除按钮，这是有意的**：删库不可逆，不应该一键完成。需要时在服务器上手动做：
+
+```bash
+cd /opt/fm
+alias dc='docker compose -f docker-compose.yml -f docker-compose.prod.yml'
+
+# 1) 看有哪些库和各自大小。fm 是当前正在用的库，绝对不要删
+dc exec postgres psql -U fm -d postgres -c "SELECT datname, pg_size_pretty(pg_database_size(datname)) AS size FROM pg_database WHERE datname LIKE 'fm%' ORDER BY 1"
+
+# 2) 确认不再需要退回到那个时间点后，逐个删除（把名字换成上面查到的 fm_old_...）
+dc exec postgres psql -U fm -d postgres -c "DROP DATABASE fm_old_20261202t061140z"
+```
+
+注意：
+
+- **只删 `fm_old_` 开头的**。`fm` 是当前库；`fm_discarded`、`fm_squatter_*` 是撤销恢复或回滚时留下的，确认不需要也可以删，但拿不准就留着。
+- 删之前确认你**不再需要退回**到那个时间点。同一时间点的还原点备份文件（备份列表里的 `.dump`）还在，所以即使删了旧库，仍可以通过「恢复」那份备份退回去，只是慢一点。
+- `DROP DATABASE` 不能撤销。删错了只能靠备份恢复。
 
 ### 服务器整台没了（只剩你电脑上下载的备份）
 

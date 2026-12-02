@@ -224,13 +224,66 @@ dc exec -e TARGET_DATABASE_URL="postgres://fm:你的FM_PG_PASSWORD@postgres:5432
 
 更多说明见 `docs/backup-restore.md`（其中 RDS 相关内容在单机方案下不适用）。
 
-## 七、日常维护
+## 七、更新代码到服务器
+
+代码改完后，分三步：**自己电脑推送 → 服务器拉取 → 重新构建启动**。数据库、备份、附件都在数据卷里，更新不会丢。
+
+### 1. 在自己电脑上推送
+
+```powershell
+cd E:\workspace\financial-management
+npm test                      # 建议每次都跑，确认没改坏再上线
+git add -A
+git commit -m "描述你改了什么"
+git push origin main
+```
+
+### 2. 在服务器上更新（改动较大或涉及数据库结构时，先手动备份）
+
+```bash
+cd /opt/fm
+# 可选但建议：更新前先备份一次，看到「备份成功」再继续
+docker compose -f docker-compose.yml -f docker-compose.prod.yml exec backup /bin/sh /scripts/pg_backup.sh
+
+git pull && docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+```
+
+构建 2~10 分钟，只重建有变化的部分。重建完成时后端和网页容器会被替换，**大约 10~30 秒打不开页面**，建议在大家不用系统时更新。
+
+### 3. 检查
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
+```
+
+四个容器都是 `running` / `healthy` 即成功。浏览器按 `Ctrl+F5` 强制刷新，避开缓存。
+
+### 不同改动的区别
+
+| 你改了什么 | 说明 |
+|---|---|
+| 前端页面、后端接口 | 就是上面的命令 |
+| 数据库结构（新增迁移） | 同一条命令，后端启动时自动升级库；迁移只追加不回退，所以**更新前务必先备份** |
+| 只改了备份脚本 | 可用更快的 `git pull && dc up -d --force-recreate backup` |
+| 改了 `.env.example` 加了新变量 | **不会**自动改服务器上的 `.env`，需要手动 `nano /opt/fm/.env` 补上，再 `dc up -d` |
+| 改了 `docker-compose.prod.yml` | 同一条命令，受影响的容器会自动重建 |
+
+### 更新后出问题：回退
+
+```bash
+cd /opt/fm && git log --oneline -5          # 找到上一个正常版本的编号，例如 e12c96e
+git checkout e12c96e && docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+```
+
+这只回退代码。如果新版本已经升级了数据库结构，旧代码遇到新结构的库会**拒绝启动**并提示（不会改库里的数据），这时需要用更新前的备份把库恢复回来（见「六、恢复」）。排查完后用 `git checkout main && git pull` 回到最新代码。
+
+## 八、日常维护
 
 先进入目录：`cd /opt/fm`。
 
 | 要做的事 | 命令 |
 |---|---|
-| 更新程序 | `git pull && dc up -d --build`（数据库、备份、附件卷不受影响） |
+| 更新程序 | 见上一节「更新代码到服务器」 |
 | 只更新备份脚本 | `git pull && dc up -d --force-recreate backup`（脚本是只读挂载，无需重建镜像） |
 | 看运行状态 | `dc ps` |
 | 看后端日志 | `dc logs --tail 50 server`（实时：`dc logs -f server`） |
@@ -243,7 +296,7 @@ dc exec -e TARGET_DATABASE_URL="postgres://fm:你的FM_PG_PASSWORD@postgres:5432
 
 **绝对不要执行** `docker compose down -v` 或 `docker volume rm ...pgdata`，这会删除全部数据。普通的 `down`（不带 `-v`）是安全的。
 
-## 八、常见问题
+## 九、常见问题
 
 | 现象 | 原因与处理 |
 |---|---|
@@ -258,13 +311,13 @@ dc exec -e TARGET_DATABASE_URL="postgres://fm:你的FM_PG_PASSWORD@postgres:5432
 | 登录提示被锁定 | 连续输错 5 次锁 15 分钟，等待或让管理员在用户管理里解锁 |
 | 内存不足，容器被杀 | 确认已加虚拟内存；或在 ECS 控制台升级到 4G |
 
-## 九、附件
+## 十、附件
 
 - 默认（不配 OSS）：附件存在服务器的 `attachments` 数据卷里，备份容器每次会把它打成 `fm-attachments-<时间>.tar.gz` 放进 `backups` 卷，与数据库备份成对。
 - 想更稳妥：在 `.env` 里取消注释并填全 `FM_OSS_*` 四项（见 `.env.example`），附件改存阿里云 OSS，不依赖这台服务器。注意：切换后，已经存在本机卷里的旧附件不会自动迁移。
 - 恢复附件：`dc exec backup sh -c 'mkdir -p /tmp/restore && tar -xzf /backups/fm-attachments-XXXX.tar.gz -C /tmp/restore'`，确认内容后再复制回 `attachments` 卷（该卷在备份容器里是只读的，需要另起临时容器挂载读写）。附件与数据库要对应同一时间点。
 
-## 十、以后升级到 HTTPS / 迁移到 RDS
+## 十一、以后升级到 HTTPS / 迁移到 RDS
 
 - **HTTPS**：买域名并完成 ICP 备案（国内服务器必须），在云负载均衡（SLB/ALB）上配置证书，让 443 转发到服务器 80；把 `.env` 的 `FM_COOKIE_SECURE` 改为 `1`，设置 `FM_REAL_IP_FROM`（负载均衡所在网段，见 `.env.example`），然后 `dc up -d` 重启。
 - **迁移到 RDS**：用 `pg_backup.sh` 备份，再用 `pg_restore.sh` 恢复到 RDS 的新库，把 `DATABASE_URL` 改成 RDS 地址，并停用 `docker-compose.prod.yml`（改用 `docker-compose.yml`）。

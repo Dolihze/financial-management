@@ -14,15 +14,19 @@
  * 演示库的名字与端口需与 apps/server/src/config.ts 保持一致（DEV_PG_PORT / DEMO_DB_NAME / DEV_PG_USER / DEV_PG_PASSWORD）。
  */
 import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { createConnection } from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+const { Client } = createRequire(import.meta.url)('pg');
 
 const PG_PORT = 54329;
 const DEMO_DB = 'financial_management_demo';
+// 与 apps/server/src/config.ts 的 DEV_PG_USER / DEV_PG_PASSWORD 保持一致；连默认库 postgres 只用于探测就绪
+const PG_PROBE_URL = `postgres://postgres:fm_dev_password@127.0.0.1:${PG_PORT}/postgres`;
 
 function run(args, env = process.env) {
   // Windows 下 .cmd 必须经 shell 运行（Node 的安全修复要求），参数都是固定字面量或已校验的 seed 参数
@@ -54,17 +58,44 @@ if (process.env.DATABASE_URL) {
   process.exit(1);
 }
 
+/**
+ * PG 真的能执行查询才算就绪。只看端口不够：崩溃恢复 / 初始化阶段端口已监听，
+ * 但连接会被拒绝（"the database system is starting up"），这时开始造数据会直接失败。
+ */
+async function pgAcceptsQueries() {
+  const client = new Client({ connectionString: PG_PROBE_URL, connectionTimeoutMillis: 2000 });
+  // 连接断开 / 启动中的错误事件不能变成未捕获异常
+  client.on('error', () => {});
+  try {
+    await client.connect();
+    await client.query('SELECT 1');
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+async function waitForPg(maxTries) {
+  for (let i = 0; i < maxTries; i++) {
+    if (await pgAcceptsQueries()) return true;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return false;
+}
+
 // 开发用本地 PG 需要在运行才能造数据：没有就临时拉起一个，造完数据再停掉（之后 dev 会重新拉起并长期持有）
 let pgProc = null;
 if (!(await portInUse(PG_PORT))) {
   console.log('[dev:demo] 启动开发用本地 PostgreSQL...');
   pgProc = spawn(npm, ['run', 'dev:pg', '-w', '@fm/server'], { cwd: root, stdio: 'inherit', shell: process.platform === 'win32' });
-  for (let i = 0; i < 120 && !(await portInUse(PG_PORT)); i++) await new Promise((r) => setTimeout(r, 500));
-  if (!(await portInUse(PG_PORT))) {
-    console.error('[dev:demo] 本地 PostgreSQL 启动超时');
-    pgProc.kill();
-    process.exit(1);
-  }
+}
+// 无论是刚拉起的还是别处已在运行的（可能还在启动恢复中），都等到能执行查询
+if (!(await waitForPg(120))) {
+  console.error('[dev:demo] 本地 PostgreSQL 启动超时（端口已开但迟迟不接受查询）');
+  pgProc?.kill();
+  process.exit(1);
 }
 
 // --if-empty：演示库已有数据就直接使用；为空（或带 --reset）才生成。其他任何失败都中止启动

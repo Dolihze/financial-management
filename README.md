@@ -146,9 +146,9 @@ npm run seed -w @fm/server -- --reset
 # seed 只允许写本机、库名含 demo / test 的数据库，拒绝开发库与任何远程库
 
 # 桌面安装包（产物在 apps/desktop/src-tauri/target/release/bundle/nsis/）
-npm run package                  # = tauri build，不再打包后端 / Node 运行时
+npm run build                    # = tauri build，不再打包后端 / Node 运行时
 # 安装包默认连哪台服务器由构建时的 VITE_API_BASE 决定，例如（PowerShell）：
-#   $env:VITE_API_BASE = "https://fm.example.com"; npm run package
+#   $env:VITE_API_BASE = "https://fm.example.com"; npm run build
 # 没设置时，安装后第一次启动会提示用户填写服务器地址；登录页底部「服务器」可随时切换。
 # Web 版：npm run build:web（不设 VITE_API_BASE = 同源，需要由同域反向代理转发 /api，见「部署」一节的 Dockerfile.web）
 ```

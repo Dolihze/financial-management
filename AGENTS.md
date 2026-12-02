@@ -46,7 +46,7 @@
 - 开发统一入口：`npm run dev`（本地 PG + 后端 + 前端 + Tauri 桌面窗口一起启动，关窗口即全部退出）。**开发环境登录账号**：用户名 `admin`、密码 `Admin12345`（`dev-server.ts` 在用户表为空时自动创建一次；可用 `FM_BOOTSTRAP_ADMIN_USER / FM_BOOTSTRAP_ADMIN_PASSWORD` 覆盖；开发 JWT 密钥是 `config.ts` 的 `DEV_JWT_SECRET`，**只允许开发 / 测试用，生产必须自行配置 `FM_JWT_SECRET`**）。本机不需要装 PostgreSQL：开发用 `embedded-postgres`（devDependency）自动拉起，监听 `127.0.0.1:54329`，数据目录 `%APPDATA%\financial-management\pgdata`；设置了 `DATABASE_URL` 则改连它。
 - 单独启动：`npm run dev:server`（PG + 后端）/ `npm run dev:pg -w @fm/server`（仅本地 PG）/ `npm run dev:web` / `npm run tauri:dev`（需后端已运行）
 - 前端构建验证：`npm run build:web`
-- 桌面安装包：`npm run package`（= `tauri build`，**不再打包后端**，产物在 `apps/desktop/src-tauri/target/release/bundle/nsis/`）。安装包默认连哪台服务器由构建时 `VITE_API_BASE` 决定，没设则首次启动要求用户填写；用户也可在登录页底部「服务器」切换。`server.cjs` 只用于容器镜像（`npm run bundle:docker -w @fm/server`），是纯 JS（已无原生模块），运行时必须有 `DATABASE_URL`。
+- 桌面安装包：`npm run build`（= `tauri build`，**不再打包后端**，产物在 `apps/desktop/src-tauri/target/release/bundle/nsis/`）。安装包默认连哪台服务器由构建时 `VITE_API_BASE` 决定，没设则首次启动要求用户填写；用户也可在登录页底部「服务器」切换。`server.cjs` 只用于容器镜像（`npm run bundle:docker -w @fm/server`），是纯 JS（已无原生模块），运行时必须有 `DATABASE_URL`。
 - Web 版构建：`npm run build:web`（不设 `VITE_API_BASE` = 同源，由同域反向代理转发 `/api`，见 `Dockerfile.web`）。
 - 测试用的 PG：`npm test` 经 vitest `globalSetup`（`src/testing/globalSetup.ts`）自动启一个临时嵌入式 PG（随机端口，跑完删除）；也可设 `TEST_DATABASE_URL` 指向自备 PG。每个用例一个独立 schema，不碰开发库。
 - 演示假数据：`npm run dev:demo`（演示库为空时自动生成并用它启动，开发库 `financial_management` 不受影响；已有数据直接使用，`-- --reset` 清空重建）；只生成用 `npm run seed -w @fm/server`（脚本只允许写**本机、库名含 demo / test** 的库，拒绝开发库与任何远程库；必须走服务层造数据，不要直接写 SQL）。

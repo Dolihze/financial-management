@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PROJECT_AREAS, USER_ROLE_LABELS, type Permission } from '@fm/shared';
+import { PROJECT_AREAS, type Permission } from '@fm/shared';
 import { ElMessage } from 'element-plus';
 import { passwordProblem } from '@fm/shared';
 import { errorMessage } from '@/utils/format';
@@ -243,12 +243,11 @@ function onMenuSelect(index: string) {
         <b>{{ route.meta.title }}</b>
         <!-- 页面可通过 <Teleport to="#header-actions"> 把操作按钮放到标题栏右侧 -->
         <div id="header-actions" style="margin-left: auto; display: flex; align-items: center; gap: 8px" />
-        <!-- 当前用户：显示名 + 角色，下拉里退出登录 -->
-        <el-dropdown v-if="auth.user" :tabindex="-1" style="margin-left: 16px" @command="(c: string) => c === 'logout' && onLogout()">
+        <!-- 当前用户：只显示名称（不向用户暴露角色），下拉里退出登录 -->
+        <el-dropdown v-if="auth.user" :tabindex="-1" style="margin-left: 16px; margin-right: 12px" @command="(c: string) => c === 'logout' && onLogout()">
           <span class="user-chip">
             <el-icon><User /></el-icon>
             {{ auth.user.displayName || auth.user.username }}
-            <el-tag size="small" :type="auth.user.role === 'admin' ? 'danger' : 'info'" style="margin-left: 6px">{{ USER_ROLE_LABELS[auth.user.role] }}</el-tag>
           </span>
           <template #dropdown>
             <el-dropdown-menu>

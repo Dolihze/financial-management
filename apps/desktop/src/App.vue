@@ -205,14 +205,15 @@ function onMenuSelect(index: string) {
 <template>
   <router-view v-if="onLoginPage && ready" />
   <el-container v-else style="height: 100%">
-    <el-aside width="200px" style="background: #1f2d3d">
-      <div style="color: #fff; font-size: 22px; font-weight: 600; padding: 20px 16px; white-space: nowrap">财务及项目管理</div>
+    <el-aside width="220px" class="app-aside">
+      <div class="app-brand">财务及项目管理</div>
       <el-menu
         :default-active="activeMenu"
         :default-openeds="openeds"
-        background-color="#1f2d3d"
-        text-color="#bfcbd9"
-        active-text-color="#409eff"
+        class="app-menu"
+        background-color="transparent"
+        text-color="#a9c4ec"
+        active-text-color="#e4f1ff"
         @select="onMenuSelect"
       >
         <template v-for="m in visibleMenus" :key="m.path">
@@ -239,8 +240,8 @@ function onMenuSelect(index: string) {
       </el-menu>
     </el-aside>
     <el-container>
-      <el-header style="background: #fff; display: flex; align-items: center; border-bottom: 1px solid #e4e7ed">
-        <b>{{ route.meta.title }}</b>
+      <el-header class="app-header">
+        <b class="app-header-title">{{ route.meta.title }}</b>
         <!-- 页面可通过 <Teleport to="#header-actions"> 把操作按钮放到标题栏右侧 -->
         <div id="header-actions" style="margin-left: auto; display: flex; align-items: center; gap: 8px" />
         <!-- 当前用户：只显示名称（不向用户暴露角色），下拉里退出登录 -->

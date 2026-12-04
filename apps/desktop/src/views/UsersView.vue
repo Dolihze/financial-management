@@ -5,7 +5,7 @@
  * 乐观锁：编辑、重置密码都带打开时拿到的 version；别人先改过则提示并刷新。
  * 停用 / 改角色 / 重置密码都会让该用户当前的登录立即失效。
  */
-import { passwordProblem, USER_ROLES, USER_ROLE_LABELS, type UserAccount, type UserRole } from '@fm/shared';
+import { passwordProblem, userNameProblem, USER_ROLES, USER_ROLE_LABELS, type UserAccount, type UserRole } from '@fm/shared';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { computed, onMounted, reactive, ref } from 'vue';
 import { api, isVersionConflict } from '@/api';
@@ -49,8 +49,18 @@ const dlg = reactive({
   password: ''
 });
 const createProblem = computed(() => (dlg.target || !dlg.password ? '' : (passwordProblem(dlg.password) ?? '')));
+// 账号 / 用户名的字符规则与后端一致（@fm/shared 的 userNameProblem）；输入过内容后才提示，空着时不打扰
+const usernameProblem = computed(() => (dlg.target || !dlg.username.trim() ? '' : (userNameProblem(dlg.username.trim(), '账号', 2) ?? '')));
+const displayNameProblem = computed(() => {
+  const v = dlg.displayName.trim();
+  // 新增时留空 = 默认等于账号；编辑时不能清空
+  if (!v) return '';
+  return userNameProblem(v, '用户名') ?? '';
+});
 const canSave = computed(() =>
-  dlg.target ? !!dlg.displayName.trim() : dlg.username.trim().length >= 2 && !!dlg.password && !createProblem.value
+  dlg.target
+    ? !!dlg.displayName.trim() && !displayNameProblem.value
+    : !userNameProblem(dlg.username.trim(), '账号', 2) && !displayNameProblem.value && !!dlg.password && !createProblem.value
 );
 
 function openCreate() {
@@ -177,8 +187,8 @@ async function resetPassword() {
 
     <el-dialog v-model="dlg.visible" :title="dlg.target ? '编辑用户' : '新增用户'" width="440px" draggable :close-on-click-modal="false">
       <el-form label-width="110px" @submit.prevent="save">
-        <el-form-item label="账号"><el-input v-model="dlg.username" :disabled="!!dlg.target" placeholder="登录用，唯一，不可修改" maxlength="50" /></el-form-item>
-        <el-form-item label="用户名"><el-input v-model="dlg.displayName" placeholder="界面显示的姓名，唯一，也可用于登录" maxlength="50" /></el-form-item>
+        <el-form-item label="账号" :error="usernameProblem"><el-input v-model="dlg.username" :disabled="!!dlg.target" maxlength="50" /></el-form-item>
+        <el-form-item label="用户名" :error="displayNameProblem"><el-input v-model="dlg.displayName" maxlength="50" /></el-form-item>
         <el-form-item label="角色">
           <el-select v-model="dlg.role" style="width: 100%">
             <el-option v-for="r in USER_ROLES" :key="r" :label="USER_ROLE_LABELS[r]" :value="r" />

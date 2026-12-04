@@ -1,4 +1,4 @@
-import { USER_ROLES } from '@fm/shared';
+import { USER_ROLES, userNameProblem } from '@fm/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { access, actorOf } from '../auth/plugin';
@@ -29,16 +29,31 @@ const changePasswordSchema = z.object({
   newPassword: z.string().min(1).max(128)
 });
 
+/** 账号 / 用户名共用的字符规则（见 @fm/shared 的 userNameProblem）；不合法返回 400 并带上具体原因 */
+const nameField = (label: '账号' | '用户名', minLength: number) =>
+  z.string().trim().superRefine((v, ctx) => {
+    const problem = userNameProblem(v, label, minLength);
+    if (problem) ctx.addIssue({ code: 'custom', message: problem });
+  });
+
 const createUserSchema = z.object({
-  username: z.string().trim().min(2).max(50).regex(/^[A-Za-z0-9_.\-\u4e00-\u9fa5]+$/, '用户名只能包含字母、数字、中文和 _ . -'),
-  displayName: z.string().trim().max(50).default(''),
+  username: nameField('账号', 2),
+  // 留空（含纯空格）= 默认等于账号；填了则按同样的字符规则校验
+  displayName: z
+    .string()
+    .trim()
+    .superRefine((v, ctx) => {
+      const problem = v === '' ? null : userNameProblem(v, '用户名');
+      if (problem) ctx.addIssue({ code: 'custom', message: problem });
+    })
+    .default(''),
   role: z.enum(USER_ROLES),
   password: z.string().min(1).max(128)
 });
 
 const updateUserSchema = z.object({
   version: z.number().int(),
-  displayName: z.string().trim().min(1).max(50).optional(),
+  displayName: nameField('用户名', 1).optional(),
   role: z.enum(USER_ROLES).optional(),
   active: z.boolean().optional()
 });

@@ -384,6 +384,31 @@ describe('用户管理', () => {
     expect((await login('小王')).statusCode).toBe(401);
   });
 
+  it('账号与用户名共用字符规则：只能是字母、数字、中文和 _ . -，最长 50；用户名新增时可留空（默认等于账号）', async () => {
+    const bad = ['a b', 'a@b', 'a#', '张 三', 'a/b', '<x>'];
+    for (const v of bad) {
+      expect((await create({ username: v + 'x', role: 'user', password: TEST_PASSWORD })).statusCode, `账号 ${v}`).toBe(400);
+      expect((await create({ username: 'ok1', displayName: v, role: 'user', password: TEST_PASSWORD })).statusCode, `用户名 ${v}`).toBe(400);
+    }
+    expect((await create({ username: 'a'.repeat(51), role: 'user', password: TEST_PASSWORD })).statusCode).toBe(400);
+    expect((await create({ username: 'ok1', displayName: '长'.repeat(51), role: 'user', password: TEST_PASSWORD })).statusCode).toBe(400);
+    expect((await create({ username: 'a', role: 'user', password: TEST_PASSWORD })).statusCode).toBe(400); // 账号至少 2 个字符
+
+    // 合法：中文 + 字母数字 + _ . -；纯空格视为留空，默认等于账号
+    const ok = await create({ username: 'ok.1_a-b', displayName: '张三_01.a-b', role: 'user', password: TEST_PASSWORD });
+    expect(ok.statusCode).toBe(201);
+    const blank = await create({ username: 'blank1', displayName: '   ', role: 'user', password: TEST_PASSWORD });
+    expect(blank.statusCode).toBe(201);
+    expect(blank.json()).toMatchObject({ username: 'blank1', displayName: 'blank1' });
+
+    // 编辑用户名同样受限：不合法 400、不能清空
+    const u = ok.json() as { id: string; version: number };
+    for (const displayName of ['a b', '#x', '', '  ']) {
+      const res = await ctx.injectAs(ctx.adminToken, { method: 'PATCH', url: `/api/users/${u.id}`, payload: { version: u.version, displayName } });
+      expect(res.statusCode, JSON.stringify(displayName)).toBe(400);
+    }
+  });
+
   it('用户名登录同样受错误次数锁定保护（与账号共用一套计数）', async () => {
     await create({ username: 'wang', displayName: '小王', role: 'user', password: TEST_PASSWORD });
     for (let i = 0; i < MAX_FAILED_ATTEMPTS; i++) expect((await login('小王', 'Wrong-password-1')).statusCode).toBe(401);

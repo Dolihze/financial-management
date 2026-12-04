@@ -649,7 +649,7 @@ body {
 }
 .el-dialog__header {
   padding-bottom: 14px;
-  margin-bottom: 4px;
+  margin-bottom: 14px;
   border-bottom: 1px solid var(--fm-line);
 }
 .el-message-box {

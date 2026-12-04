@@ -68,6 +68,22 @@ export interface AuthResult {
   refreshToken?: string;
 }
 
+/**
+ * 账号（username）与用户名（displayName）共用的字符规则：字母、数字、中文和 _ . -，不含空格和其他符号。
+ * 两者都能用来登录，所以不允许空格 / 特殊符号带来的歧义。
+ */
+export const USER_NAME_PATTERN = /^[A-Za-z0-9_.\-\u4e00-\u9fa5]+$/;
+export const USER_NAME_MAX_LENGTH = 50;
+export const USER_NAME_CHARS_MESSAGE = '只能包含字母、数字、中文和 _ . -';
+
+/** 校验账号 / 用户名（已 trim）；返回问题描述，合法返回 null。label 用于拼提示文案 */
+export function userNameProblem(value: string, label: '账号' | '用户名', minLength = 1): string | null {
+  if (value.length < minLength) return minLength > 1 ? `${label}至少 ${minLength} 个字符` : `${label}不能为空`;
+  if (value.length > USER_NAME_MAX_LENGTH) return `${label}不能超过 ${USER_NAME_MAX_LENGTH} 个字符`;
+  if (!USER_NAME_PATTERN.test(value)) return `${label}${USER_NAME_CHARS_MESSAGE}`;
+  return null;
+}
+
 /** 密码规则：至少 8 位，必须同时包含字母和数字 */
 export const PASSWORD_MIN_LENGTH = 8;
 export function passwordProblem(pw: string): string | null {

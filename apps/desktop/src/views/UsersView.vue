@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /**
- * 设置 → 用户管理（仅管理员）：新增用户、改显示名 / 角色、停用 / 启用、重置密码。
+ * 设置 → 用户管理（仅管理员）：新增用户、改用户名 / 角色、停用 / 启用、重置密码。
+ * 界面称呼：username =「账号」（不可改），displayName =「用户名」；两者都唯一，登录时任一都可用。
  * 乐观锁：编辑、重置密码都带打开时拿到的 version；别人先改过则提示并刷新。
  * 停用 / 改角色 / 重置密码都会让该用户当前的登录立即失效。
  */
@@ -144,8 +145,8 @@ async function resetPassword() {
     </div>
     <div class="fill-table">
     <el-table :data="rows" border height="100%">
-      <el-table-column label="用户名" prop="username" min-width="120" />
-      <el-table-column label="显示名" prop="displayName" min-width="120" />
+      <el-table-column label="账号" prop="username" min-width="120" />
+      <el-table-column label="用户名" prop="displayName" min-width="120" />
       <el-table-column label="角色" width="200">
         <template #default="{ row }">
           <el-tag :type="row.role === 'admin' ? 'danger' : 'info'">{{ USER_ROLE_LABELS[row.role as UserRole] }}</el-tag>
@@ -176,8 +177,8 @@ async function resetPassword() {
 
     <el-dialog v-model="dlg.visible" :title="dlg.target ? '编辑用户' : '新增用户'" width="440px" draggable :close-on-click-modal="false">
       <el-form label-width="110px" @submit.prevent="save">
-        <el-form-item label="用户名"><el-input v-model="dlg.username" :disabled="!!dlg.target" placeholder="登录用，不可修改" maxlength="50" /></el-form-item>
-        <el-form-item label="显示名"><el-input v-model="dlg.displayName" placeholder="界面显示的姓名" maxlength="50" /></el-form-item>
+        <el-form-item label="账号"><el-input v-model="dlg.username" :disabled="!!dlg.target" placeholder="登录用，唯一，不可修改" maxlength="50" /></el-form-item>
+        <el-form-item label="用户名"><el-input v-model="dlg.displayName" placeholder="界面显示的姓名，唯一，也可用于登录" maxlength="50" /></el-form-item>
         <el-form-item label="角色">
           <el-select v-model="dlg.role" style="width: 100%">
             <el-option v-for="r in USER_ROLES" :key="r" :label="USER_ROLE_LABELS[r]" :value="r" />
@@ -203,7 +204,7 @@ async function resetPassword() {
         </div>
       </template>
       <el-form label-width="90px" @submit.prevent="resetPassword">
-        <el-form-item label="用户名">
+        <el-form-item label="账号">
           <el-input :model-value="pw.target?.username ?? ''" disabled />
         </el-form-item>
         <el-form-item label="新密码" :error="pwProblem">

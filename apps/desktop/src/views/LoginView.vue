@@ -46,7 +46,7 @@ function applyServer() {
 
 async function submit() {
   if (!username.value.trim() || !password.value) {
-    error.value = '请输入用户名和密码';
+    error.value = '请输入账号/用户名和密码';
     return;
   }
   loading.value = true;
@@ -58,7 +58,7 @@ async function submit() {
     const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/') ? route.query.redirect : '/';
     await router.replace(redirect);
   } catch (e) {
-    // 后端对「用户名不存在」与「密码错误」返回同样的提示，这里原样展示
+    // 后端对「账号不存在」与「密码错误」返回同样的提示，这里原样展示
     error.value = errorMessage(e);
     ElMessage.closeAll();
   } finally {
@@ -84,7 +84,7 @@ async function submit() {
             <el-form-item>
               <el-input
                 v-model="username"
-                placeholder="用户名"
+                placeholder="账号/用户名"
                 size="large"
                 autocomplete="username"
                 autofocus

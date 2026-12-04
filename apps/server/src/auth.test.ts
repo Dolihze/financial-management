@@ -351,6 +351,46 @@ describe('用户管理', () => {
     expect((await create({ username: 'WANG', role: 'user', password: TEST_PASSWORD })).statusCode).toBe(409);
   });
 
+  it('账号与用户名都唯一（不区分大小写），且共用一个命名空间；登录时账号 / 用户名都可用', async () => {
+    const ok = await create({ username: 'wang', displayName: '小王', role: 'user', password: TEST_PASSWORD });
+    expect(ok.statusCode).toBe(201);
+    const wang = ok.json() as { id: string; version: number };
+
+    // 用户名重复（含大小写不同）：409
+    expect((await create({ username: 'li', displayName: '小王', role: 'user', password: TEST_PASSWORD })).statusCode).toBe(409);
+    await create({ username: 'zhao', displayName: 'Xiao', role: 'user', password: TEST_PASSWORD });
+    expect((await create({ username: 'li', displayName: 'XIAO', role: 'user', password: TEST_PASSWORD })).statusCode).toBe(409);
+    // 跨列冲突：新账号 = 别人的用户名；新用户名 = 别人的账号
+    expect((await create({ username: '小王', role: 'user', password: TEST_PASSWORD })).statusCode).toBe(409);
+    expect((await create({ username: 'li', displayName: 'wang', role: 'user', password: TEST_PASSWORD })).statusCode).toBe(409);
+    // 用户名留空默认等于账号，同样参与唯一性
+    expect((await create({ username: 'Wang', role: 'user', password: TEST_PASSWORD })).statusCode).toBe(409);
+
+    // 编辑：改成别人的用户名 / 别人的账号 409；改成自己原来的（仅大小写不同）与改成新的都可以
+    const patch = (displayName: string) =>
+      ctx.injectAs(ctx.adminToken, { method: 'PATCH', url: `/api/users/${wang.id}`, payload: { version: wang.version, displayName } });
+    expect((await patch('Xiao')).statusCode).toBe(409);
+    expect((await patch('zhao')).statusCode).toBe(409);
+    const renamed = await patch('大王');
+    expect(renamed.statusCode).toBe(200);
+    expect(renamed.json()).toMatchObject({ username: 'wang', displayName: '大王' });
+
+    // 登录：账号、用户名都行（不区分大小写），都登录到同一个用户；旧用户名不再能登录
+    for (const name of ['wang', 'WANG', '大王']) {
+      const res = await login(name);
+      expect(res.statusCode, name).toBe(200);
+      expect(res.json().user).toMatchObject({ username: 'wang', displayName: '大王' });
+    }
+    expect((await login('小王')).statusCode).toBe(401);
+  });
+
+  it('用户名登录同样受错误次数锁定保护（与账号共用一套计数）', async () => {
+    await create({ username: 'wang', displayName: '小王', role: 'user', password: TEST_PASSWORD });
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS; i++) expect((await login('小王', 'Wrong-password-1')).statusCode).toBe(401);
+    expect((await login('wang')).statusCode).toBe(429);
+    expect((await login('小王')).statusCode).toBe(429);
+  });
+
   it('停用用户：已登录的会话立即失效，且无法再登录；不能停用 / 降级最后一个管理员', async () => {
     const acc = await ctx.loginAs('user', 'member');
     const list = (await ctx.injectAs(ctx.adminToken, { url: '/api/users' })).json() as Array<{ id: string; username: string; version: number }>;

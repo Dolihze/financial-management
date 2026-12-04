@@ -320,5 +320,29 @@ export const migrations: Migration[] = [
       ALTER TABLE auth_session ADD COLUMN device_id TEXT NOT NULL DEFAULT '';
       CREATE INDEX idx_auth_session_device ON auth_session(user_id, device_id) WHERE revoked_at IS NULL AND device_id <> '';
     `
+  },
+  {
+    // 界面把 username 称为「账号」、display_name 称为「用户名」；「用户名」也要不区分大小写唯一，登录时两者都可用。
+    // 旧库里可能已有重名的显示名：同名的保留最早创建的一个，其余改成「显示名_账号」。
+    // 极端情况下改名结果仍与别人冲突（如已有人叫「张三_zs」），则退而用「显示名_账号_序号」，序号 seq 全表唯一，一定不再重复。
+    version: 4,
+    name: 'app_user_display_name_unique',
+    sql: `
+      UPDATE app_user u
+         SET display_name = u.display_name || '_' || u.username
+       WHERE EXISTS (
+         SELECT 1 FROM app_user o
+          WHERE lower(o.display_name) = lower(u.display_name)
+            AND (o.created_at, o.seq) < (u.created_at, u.seq)
+       );
+      UPDATE app_user u
+         SET display_name = u.display_name || '_' || u.seq
+       WHERE EXISTS (
+         SELECT 1 FROM app_user o
+          WHERE lower(o.display_name) = lower(u.display_name)
+            AND o.seq < u.seq
+       );
+      CREATE UNIQUE INDEX uq_app_user_display_name ON app_user(lower(display_name));
+    `
   }
 ];

@@ -144,6 +144,35 @@ describe('PostgreSQL 初始 schema', () => {
     expect(await db.get("SELECT user_id, refresh_hash, device_id FROM auth_session WHERE id = 's1'")).toEqual({ user_id: 'u1', refresh_hash: 'hh', device_id: '' });
   });
 
+  it('v4 从 v3 升级：已有重名的用户名自动改名消除重复（保留最早的），之后用户名不区分大小写唯一', async () => {
+    t = await createTestDb({ migrate: false });
+    const { db } = t;
+    await db.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)');
+    for (const m of migrations.filter((x) => x.version <= 3)) {
+      await db.exec(m.sql);
+      await db.run('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)', m.version, m.name, NOW);
+    }
+    const user = (id: string, username: string, display: string, at: string) =>
+      db.run(`INSERT INTO app_user (id,username,display_name,role,password_hash,created_at,updated_at) VALUES (?,?,?,'user','h',?,?)`, id, username, display, at, at);
+    await user('u1', 'a1', '张三', '2026-01-01T00:00:00.000Z');
+    await user('u2', 'a2', '张三', '2026-01-02T00:00:00.000Z');
+    await user('u3', 'a3', '张三', '2026-01-03T00:00:00.000Z');
+    await user('u4', 'a4', '张三_a2', '2026-01-04T00:00:00.000Z'); // 恰好占用了 u2 改名后的结果
+    await user('u5', 'a5', '李四', '2026-01-05T00:00:00.000Z');
+
+    await runMigrations(db);
+
+    const rows = await db.all<{ id: string; display_name: string }>('SELECT id, display_name FROM app_user ORDER BY seq');
+    expect(rows[0]).toEqual({ id: 'u1', display_name: '张三' });
+    expect(rows[1]).toEqual({ id: 'u2', display_name: '张三_a2' });
+    expect(rows[2]).toEqual({ id: 'u3', display_name: '张三_a3' });
+    expect(rows[3]).toEqual({ id: 'u4', display_name: '张三_a2_4' }); // 与 u2 改名结果撞了，追加序号
+    expect(rows[4]).toEqual({ id: 'u5', display_name: '李四' });
+    expect(new Set(rows.map((r) => r.display_name.toLowerCase())).size).toBe(rows.length);
+    await user('u7', 'a7', 'Bob', NOW);
+    await expect(user('u8', 'a8', 'bob', NOW)).rejects.toThrow(/unique|duplicate/i);
+  });
+
   it('用户名不区分大小写唯一；角色只允许 admin / user；refresh 哈希唯一', async () => {
     t = await createTestDb();
     const { db } = t;

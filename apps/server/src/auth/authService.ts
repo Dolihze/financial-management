@@ -50,7 +50,7 @@ const toCurrent = (r: UserRow): CurrentUser => ({
   role: r.role
 });
 
-const BAD_LOGIN = () => new AppError('用户名或密码错误', 401, 'INVALID_CREDENTIALS');
+const BAD_LOGIN = () => new AppError('账号或密码错误', 401, 'INVALID_CREDENTIALS');
 /** 锁定提示：真实用户与不存在的用户名共用同一个文案与状态码，攻击者无法借此判断用户名是否存在 */
 const LOCKED = () => new AppError(`连续输错密码次数过多，账号已被临时锁定，请 ${LOCK_MINUTES} 分钟后再试`, 429, 'ACCOUNT_LOCKED');
 const BAD_REFRESH = () => new AppError('登录已失效，请重新登录', 401, 'INVALID_REFRESH');
@@ -99,7 +99,13 @@ export class AuthService {
 
   async login(username: string, password: string, client: ClientInfo = {}): Promise<Tokens> {
     const name = username.trim();
-    const row = await this.db.get<UserRow>('SELECT * FROM app_user WHERE lower(username) = lower(?)', name);
+    // 账号（username）或用户名（display_name）都能登录；账号优先。
+    // 账号与用户名共用一个命名空间（见 assertNameFree），所以最多命中一行，不会有歧义。
+    const row = await this.db.get<UserRow>(
+      `SELECT * FROM app_user WHERE lower(username) = lower(?) OR lower(display_name) = lower(?)
+       ORDER BY (lower(username) = lower(?)) DESC LIMIT 1`,
+      name, name, name
+    );
 
     if (!row) {
       const ghostKey = name.toLowerCase();
@@ -319,27 +325,48 @@ export class AuthService {
     return AuthService.toAccount(row);
   }
 
+  /**
+   * 账号（username）与用户名（display_name）共用一个命名空间：任何一个都能用来登录，
+   * 所以不允许 A 的账号等于 B 的用户名（否则登录有歧义）。同一列内的重复由唯一索引兜底，
+   * 这里再检查「跨列」的冲突；先拿咨询锁（事务级），串行化并发的创建 / 改名，避免两个事务同时通过检查。
+   */
+  private async assertNamesFree(tx: Queryable, names: { username?: string; displayName?: string }, selfId: string): Promise<void> {
+    await tx.run('SELECT pg_advisory_xact_lock(hashtext(?))', 'app-user-names');
+    const clash = async (value: string, label: string) => {
+      const hit = await tx.get<{ id: string }>(
+        'SELECT id FROM app_user WHERE id <> ? AND (lower(username) = lower(?) OR lower(display_name) = lower(?)) LIMIT 1',
+        selfId, value, value
+      );
+      if (hit) throw new AppError(`${label}「${value}」已被占用（账号与用户名不能与其他用户的账号或用户名相同）`, 409, 'DUPLICATE');
+    };
+    if (names.username !== undefined) await clash(names.username, '账号');
+    if (names.displayName !== undefined) await clash(names.displayName, '用户名');
+  }
+
   async createUser(
     actor: Actor,
     input: { username: string; displayName: string; role: UserRole; password: string }
   ): Promise<UserAccount> {
     const username = input.username.trim();
+    // 用户名留空时默认等于账号
+    const displayName = input.displayName.trim() || username;
     const problem = passwordProblem(input.password);
     if (problem) throw new AppError(problem, 400, 'WEAK_PASSWORD');
     const hash = await hashPassword(input.password);
     const id = newId();
     const now = nowIso();
     await this.db.transaction(async (tx) => {
+      await this.assertNamesFree(tx, { username, displayName }, id);
       try {
         await tx.transaction((sp) =>
           sp.run(
             `INSERT INTO app_user (id, username, display_name, role, password_hash, active, created_at, updated_at)
              VALUES (?,?,?,?,?,1,?,?)`,
-            id, username, input.displayName.trim() || username, input.role, hash, now, now
+            id, username, displayName, input.role, hash, now, now
           )
         );
       } catch (e) {
-        if (isUniqueViolation(e)) throw new AppError(`用户名「${username}」已存在`, 409, 'DUPLICATE');
+        if (isUniqueViolation(e)) throw new AppError(`账号「${username}」或用户名「${displayName}」已存在`, 409, 'DUPLICATE');
         throw e;
       }
       await writeAudit(tx, actor, 'user', id, 'create', { username, role: input.role });
@@ -361,6 +388,10 @@ export class AuthService {
       if (!cur) throw new AppError('用户不存在', 404, 'NOT_FOUND');
       assertVersion(cur.version, expectedVersion, '用户');
 
+      const displayName = patch.displayName?.trim() || cur.display_name;
+      if (displayName.toLowerCase() !== cur.display_name.toLowerCase()) {
+        await this.assertNamesFree(tx, { displayName }, id);
+      }
       const role = patch.role ?? cur.role;
       const active = patch.active ?? cur.active === 1;
       const losesAdmin = cur.role === 'admin' && cur.active === 1 && (role !== 'admin' || !active);
@@ -368,10 +399,18 @@ export class AuthService {
         const others = (await tx.get<{ n: number }>("SELECT COUNT(*) AS n FROM app_user WHERE role = 'admin' AND active = 1 AND id <> ?", id))!.n;
         if (others === 0) throw new AppError('至少要保留一个有效的管理员', 409, 'LAST_ADMIN');
       }
-      const { changes } = await tx.run(
-        'UPDATE app_user SET display_name = ?, role = ?, active = ?, updated_at = ?, version = version + 1 WHERE id = ? AND version = ?',
-        patch.displayName?.trim() || cur.display_name, role, active ? 1 : 0, nowIso(), id, expectedVersion
-      );
+      let changes: number;
+      try {
+        ({ changes } = await tx.transaction((sp) =>
+          sp.run(
+            'UPDATE app_user SET display_name = ?, role = ?, active = ?, updated_at = ?, version = version + 1 WHERE id = ? AND version = ?',
+            displayName, role, active ? 1 : 0, nowIso(), id, expectedVersion
+          )
+        ));
+      } catch (e) {
+        if (isUniqueViolation(e)) throw new AppError(`用户名「${displayName}」已被占用`, 409, 'DUPLICATE');
+        throw e;
+      }
       assertUpdated(changes, '用户');
       // 停用 / 改角色后，立刻踢掉该用户所有会话（停用 = 马上下线）
       if (!active || role !== cur.role) {
@@ -379,7 +418,7 @@ export class AuthService {
       }
       await writeAudit(tx, actor, 'user', id, 'update', {
         before: { displayName: cur.display_name, role: cur.role, active: cur.active === 1 },
-        after: { displayName: patch.displayName?.trim() || cur.display_name, role, active }
+        after: { displayName, role, active }
       });
     });
     return this.getUser(id);

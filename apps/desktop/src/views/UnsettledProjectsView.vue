@@ -362,10 +362,10 @@ onMounted(load);
         filter-multiple
       />
       <el-table-column prop="name" label="项目名称" :min-width="showFull ? 200 : 260" class-name="name-cell" />
-      <el-table-column label="合同价" width="130" align="right">
+      <el-table-column label="合同价" :width="showFull ? 130 : 170" align="right">
         <template #default="{ row }">{{ formatMoney(row.contractPrice) }}</template>
       </el-table-column>
-      <el-table-column label="企信实收" :width="showFull ? 124 : 140" align="right">
+      <el-table-column label="企信实收" :width="showFull ? 124 : 170" align="right">
         <template #default="{ row }">{{ formatMoney(row.qxReceived) }}</template>
       </el-table-column>
       <el-table-column v-if="showFull" label="企信支付下家" width="148" align="right">

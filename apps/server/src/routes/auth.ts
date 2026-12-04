@@ -4,7 +4,6 @@ import { z } from 'zod';
 import { access, actorOf } from '../auth/plugin';
 import { DEVICE_ID_PATTERN, type AuthService, type Tokens } from '../auth/authService';
 import { RateLimiter } from '../auth/rateLimiter';
-import { REFRESH_TTL_MS } from '../auth/tokens';
 import { AppError } from '../utils';
 
 export const REFRESH_COOKIE = 'fm_refresh';
@@ -74,13 +73,14 @@ export function registerAuthRoutes(app: FastifyInstance, auth: AuthService, opts
     throw new AppError('请求过于频繁，请稍后再试', 429, 'RATE_LIMITED');
   };
 
+  // 会话 Cookie：故意不设 maxAge / expires，关闭浏览器后 Cookie 即被丢弃，下次打开需重新登录。
+  // （服务端会话行的 30 天有效期仍作为上限，由 REFRESH_TTL_MS 控制。）
   const setRefreshCookie = (reply: FastifyReply, token: string) =>
     reply.setCookie(REFRESH_COOKIE, token, {
       httpOnly: true,
       secure: opts.secureCookie,
       sameSite: 'strict',
-      path: COOKIE_PATH,
-      maxAge: Math.floor(REFRESH_TTL_MS / 1000)
+      path: COOKIE_PATH
     });
   const clearRefreshCookie = (reply: FastifyReply) => reply.clearCookie(REFRESH_COOKIE, { path: COOKIE_PATH });
 

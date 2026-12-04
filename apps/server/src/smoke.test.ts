@@ -67,6 +67,7 @@ describe('真实 HTTP 冒烟', () => {
     expect(setCookie).toMatch(/HttpOnly/i);
     expect(setCookie).toMatch(/SameSite=Strict/i);
     expect(setCookie).toMatch(/Path=\/api\/auth/i);
+    expect(setCookie).not.toMatch(/Max-Age|Expires/i); // 会话 Cookie：关闭浏览器即失效
     expect(setCookie).not.toMatch(/Secure/i); // 本机 http 开发
     const cookie = setCookie.split(';')[0]!;
     const body = (await login.json()) as { accessToken: string; user: { role: string }; refreshToken?: string };

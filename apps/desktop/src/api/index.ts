@@ -247,6 +247,8 @@ export const api = {
       post<AuthResult>('/api/auth/refresh', refreshToken ? { refreshToken } : {}, { auth: false }),
     logout: (refreshToken?: string) => post<{ ok: boolean }>('/api/auth/logout', refreshToken ? { refreshToken } : {}, { auth: false }),
     me: () => get<CurrentUser>('/api/auth/me'),
+    /** 修改自己的用户名（displayName） */
+    updateMe: (displayName: string) => patch<CurrentUser>('/api/auth/me', { displayName }),
     changePassword: (oldPassword: string, newPassword: string) =>
       post<{ ok: boolean }>('/api/auth/change-password', { oldPassword, newPassword })
   },

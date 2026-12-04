@@ -331,7 +331,7 @@ describe('权限：管理员 / 用户', () => {
       ['POST', '/api/projects/import/commit'], ['POST', '/api/imports/commit'], ['GET', '/api/imports'],
       ['GET', '/api/categories'], ['POST', '/api/categories'], ['GET', '/api/counterparties'], ['GET', '/api/regions'],
       ['GET', '/api/overview'], ['GET', '/api/overview/integrity'], ['GET', '/api/users'], ['POST', '/api/users'], ['GET', '/api/audit'],
-      ['GET', '/api/auth/me'], ['POST', '/api/auth/change-password']
+      ['GET', '/api/auth/me'], ['PATCH', '/api/auth/me'], ['POST', '/api/auth/change-password']
     ];
     const codes = await Promise.all(probes.map(async ([method, url]) => [method, url, (await anon({ method: method as 'GET', url })).statusCode] as const));
     expect(codes.filter(([, , c]) => c !== 401), '这些路由匿名访问没有返回 401').toEqual([]);
@@ -407,6 +407,43 @@ describe('用户管理', () => {
       const res = await ctx.injectAs(ctx.adminToken, { method: 'PATCH', url: `/api/users/${u.id}`, payload: { version: u.version, displayName } });
       expect(res.statusCode, JSON.stringify(displayName)).toBe(400);
     }
+  });
+
+  it('自助修改用户名：普通用户也可以改自己的；唯一性与字符规则同管理员编辑；账号 / 角色不受影响', async () => {
+    const me = await ctx.loginAs('user', 'member');
+    await create({ username: 'other', displayName: '别人', role: 'user', password: TEST_PASSWORD });
+    const rename = (displayName: unknown, token: string | null = me.token) =>
+      ctx.injectAs(token, { method: 'PATCH', url: '/api/auth/me', payload: { displayName } });
+
+    expect((await anon({ method: 'PATCH', url: '/api/auth/me', payload: { displayName: '新名字' } })).statusCode).toBe(401); // 匿名不行
+    expect((await rename('别人')).statusCode).toBe(409); // 与他人用户名重复
+    expect((await rename('OTHER')).statusCode).toBe(409); // 与他人账号相同（大小写不同）
+    for (const bad of ['a b', '#x', '', '   ', '长'.repeat(51)]) {
+      expect((await rename(bad)).statusCode, JSON.stringify(bad)).toBe(400);
+    }
+
+    const ok = await rename('  小明  ');
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toEqual({ id: me.userId, username: 'member', displayName: '小明', role: 'user' });
+    expect((await ctx.injectAs(me.token, { url: '/api/auth/me' })).json()).toMatchObject({ username: 'member', displayName: '小明' });
+    expect((await rename('小明')).statusCode).toBe(200); // 改成自己当前的名字：幂等
+    expect((await rename('MEMBER')).statusCode).toBe(200); // 改成与自己账号同名（仅大小写不同）：允许
+
+    // 只改 displayName：不会借此改角色 / 账号 / 状态
+    const hijack = await ctx.injectAs(me.token, {
+      method: 'PATCH', url: '/api/auth/me', payload: { displayName: '小明', role: 'admin', username: 'root', active: false }
+    });
+    expect(hijack.statusCode).toBe(200);
+    expect(hijack.json()).toMatchObject({ username: 'member', role: 'user' });
+
+    // 改名后用新用户名可登录并登录到本人；审计里有记录
+    const byName = await login('小明');
+    expect(byName.statusCode).toBe(200);
+    expect(byName.json().user).toMatchObject({ id: me.userId, username: 'member' });
+    const audit = (await ctx.injectAs(ctx.adminToken, { url: '/api/audit?entity=user' })).json() as {
+      items: Array<{ entityId: string; action: string; actorId: string }>;
+    };
+    expect(audit.items.some((r) => r.entityId === me.userId && r.action === 'update' && r.actorId === me.userId)).toBe(true);
   });
 
   it('用户名登录同样受错误次数锁定保护（与账号共用一套计数）', async () => {

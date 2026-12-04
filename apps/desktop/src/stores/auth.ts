@@ -45,6 +45,11 @@ export const useAuthStore = defineStore('auth', () => {
     apply(await api.auth.login(username, password, useStoredRefresh));
   }
 
+  /** 修改自己的用户名：成功后更新当前用户（右上角显示随之变化） */
+  async function updateDisplayName(displayName: string) {
+    user.value = await api.auth.updateMe(displayName);
+  }
+
   /** 刷新 access token（http.ts 遇到 401 时调用）；成功返回 true */
   async function refresh(): Promise<boolean> {
     try {
@@ -76,5 +81,5 @@ export const useAuthStore = defineStore('auth', () => {
     expired.value = true;
   });
 
-  return { user, expired, isLoggedIn, can, login, logout, restore, refresh };
+  return { user, expired, isLoggedIn, can, login, logout, restore, refresh, updateDisplayName };
 });

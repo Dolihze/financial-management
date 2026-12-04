@@ -280,6 +280,37 @@ export class AuthService {
     });
   }
 
+  /**
+   * 当前用户自助修改自己的用户名（displayName）：不涉及角色 / 启停 / 会话，任何登录用户都可以。
+   * 与管理员编辑共用唯一性规则（含与他人账号的跨列冲突）。行锁串行化并发修改，所以不需要客户端带 version。
+   * 返回最新的当前用户信息，前端据此刷新右上角显示。
+   */
+  async updateOwnDisplayName(me: CurrentUser, displayName: string): Promise<CurrentUser> {
+    const next = displayName.trim();
+    return this.db.transaction(async (tx) => {
+      const cur = await tx.get<UserRow>('SELECT * FROM app_user WHERE id = ? FOR UPDATE', me.id);
+      if (!cur) throw new AppError('用户不存在', 404, 'NOT_FOUND');
+      if (next === cur.display_name) return toCurrent(cur);
+      if (next.toLowerCase() !== cur.display_name.toLowerCase()) {
+        await this.assertNamesFree(tx, { displayName: next }, me.id);
+      }
+      try {
+        await tx.transaction((sp) =>
+          sp.run('UPDATE app_user SET display_name = ?, updated_at = ?, version = version + 1 WHERE id = ?', next, nowIso(), me.id)
+        );
+      } catch (e) {
+        if (isUniqueViolation(e)) throw new AppError(`用户名「${next}」已被占用`, 409, 'DUPLICATE');
+        throw e;
+      }
+      await writeAudit(tx, { id: me.id, name: cur.username }, 'user', me.id, 'update', {
+        before: { displayName: cur.display_name },
+        after: { displayName: next },
+        self: true
+      });
+      return toCurrent({ ...cur, display_name: next });
+    });
+  }
+
   // ---------- 用户管理（管理员） ----------
 
   /**

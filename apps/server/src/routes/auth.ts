@@ -148,6 +148,12 @@ export function registerAuthRoutes(app: FastifyInstance, auth: AuthService, opts
 
   app.get('/api/auth/me', { config: access('authenticated') }, async (req) => req.user);
 
+  // 修改自己的用户名（displayName）：只能改自己，账号 / 角色 / 状态不在此接口
+  app.patch('/api/auth/me', { config: access('authenticated') }, async (req) => {
+    const body = z.object({ displayName: nameField('用户名', 1) }).parse(req.body);
+    return auth.updateOwnDisplayName(req.user!, body.displayName);
+  });
+
   app.post('/api/auth/change-password', { config: access('authenticated') }, async (req) => {
     const body = changePasswordSchema.parse(req.body);
     await auth.changeOwnPassword(req.user!, req.sessionId!, body.oldPassword, body.newPassword);

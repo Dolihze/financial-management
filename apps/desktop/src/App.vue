@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { PROJECT_AREAS, type Permission } from '@fm/shared';
 import { ElMessage } from 'element-plus';
-import { passwordProblem } from '@fm/shared';
+import { passwordProblem, userNameProblem } from '@fm/shared';
 import { errorMessage } from '@/utils/format';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -96,6 +96,29 @@ watch(
 setVersionConflictHandler(() => {
   if (auth.isLoggedIn) void base.loadAll().catch(() => undefined);
 });
+
+/** 修改自己的用户名（displayName）：字符规则与后端一致；账号不可改 */
+const nameDlg = reactive({ visible: false, saving: false, value: '' });
+const nameProblem = computed(() => (nameDlg.value.trim() ? (userNameProblem(nameDlg.value.trim(), '用户名') ?? '') : ''));
+const nameCanSave = computed(
+  () => !!nameDlg.value.trim() && !nameProblem.value && nameDlg.value.trim() !== (auth.user?.displayName ?? '')
+);
+function openRename() {
+  Object.assign(nameDlg, { visible: true, value: auth.user?.displayName ?? '' });
+}
+async function saveName() {
+  if (!nameCanSave.value || nameDlg.saving) return;
+  nameDlg.saving = true;
+  try {
+    await auth.updateDisplayName(nameDlg.value.trim());
+    ElMessage.success('用户名已修改');
+    nameDlg.visible = false;
+  } catch (e) {
+    ElMessage.error(errorMessage(e));
+  } finally {
+    nameDlg.saving = false;
+  }
+}
 
 /** 修改自己的密码（需要原密码；成功后其他设备上的登录会被踢下线，当前登录保留） */
 const pwd = reactive({ visible: false, saving: false, oldPassword: '', newPassword: '', confirm: '' });
@@ -252,6 +275,7 @@ function onMenuSelect(index: string) {
           </span>
           <template #dropdown>
             <el-dropdown-menu>
+              <el-dropdown-item command="rename" @click="openRename">修改用户名</el-dropdown-item>
               <el-dropdown-item command="password" @click="pwd.visible = true">修改密码</el-dropdown-item>
               <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
             </el-dropdown-menu>
@@ -281,6 +305,17 @@ function onMenuSelect(index: string) {
       </el-main>
     </el-container>
   </el-container>
+
+  <el-dialog v-model="nameDlg.visible" title="修改用户名" width="440px" draggable :close-on-click-modal="false">
+    <el-form label-width="90px" @submit.prevent="saveName">
+      <el-form-item label="账号"><el-input :model-value="auth.user?.username ?? ''" disabled /></el-form-item>
+      <el-form-item label="用户名" :error="nameProblem"><el-input v-model="nameDlg.value" maxlength="50" @keyup.enter="saveName" /></el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="nameDlg.visible = false">取消</el-button>
+      <el-button type="primary" :disabled="!nameCanSave" :loading="nameDlg.saving" @click="saveName">保存</el-button>
+    </template>
+  </el-dialog>
 
   <el-dialog v-model="pwd.visible" title="修改密码" width="480px" draggable :close-on-click-modal="false">
     <el-form label-width="130px" @submit.prevent="savePassword">

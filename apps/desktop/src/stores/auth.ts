@@ -60,9 +60,24 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  /** 应用启动时尝试用 refresh token（Cookie 或本机存储）恢复登录 */
+  /** 启动恢复是否已完成（路由守卫据此等待，避免未恢复就把已登录用户踢到登录页） */
+  let settle: () => void = () => undefined;
+  const restored = new Promise<void>((resolve) => {
+    settle = resolve;
+  });
+
+  /** 应用启动时尝试用 refresh token（Cookie 或本机存储）恢复登录；无论成败都放行路由守卫 */
   async function restore() {
-    await refresh();
+    try {
+      await refresh();
+    } finally {
+      settle();
+    }
+  }
+
+  /** 启动流程失败（连不上服务器等）时也要放行守卫，由页面自己展示错误 */
+  function skipRestore() {
+    settle();
   }
 
   async function logout() {
@@ -81,5 +96,5 @@ export const useAuthStore = defineStore('auth', () => {
     expired.value = true;
   });
 
-  return { user, expired, isLoggedIn, can, login, logout, restore, refresh, updateDisplayName };
+  return { user, expired, isLoggedIn, can, login, logout, restore, restored, skipRestore, refresh, updateDisplayName };
 });

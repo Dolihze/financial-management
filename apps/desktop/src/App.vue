@@ -67,13 +67,14 @@ async function boot() {
     // 先尝试用 refresh token（Web 的 HttpOnly Cookie / 桌面端的本机存储）恢复登录；没有就停在登录页
     await auth.restore();
     if (auth.isLoggedIn) await base.loadAll();
+    // 路由守卫（router.ts）会等 auth.restore 完成后才首次判定：未登录直接落在 /login（不带多余的 redirect 闪跳），
+    // 已登录直接进目标页。baseline：之前是先进入首页再弹到登录页。
+    await router.isReady();
+    // 重试（失败后再次 boot）时守卫已放行过，这里按最新登录状态重新判定当前页
+    if (!auth.isLoggedIn && route.name !== 'login' && !route.meta.public) await router.replace(route.fullPath);
     ready.value = true;
-    // 路由守卫在首次导航时 auth 还没恢复：恢复完成后按登录状态重新判定当前页面
-    // 已登录却停在登录页（首次导航被守卫送来，带着 redirect）：回到原目标页；redirect 只接受站内路径
-    const r = route.query.redirect;
-    const back = typeof r === 'string' && r.startsWith('/') && !r.startsWith('//') ? r : '/';
-    await router.replace(auth.isLoggedIn && route.name === 'login' ? back : route.fullPath);
   } catch (e) {
+    auth.skipRestore();
     failMessage.value = e instanceof Error ? e.message : String(e);
     failed.value = true;
   }

@@ -100,10 +100,13 @@ export const router = createRouter({
  * 注意：这只是界面层的体验控制；真正的权限校验永远在后端（每个接口都校验），不能只靠它。
  */
 import { useAuthStore } from '@/stores/auth';
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
   const auth = useAuthStore();
+  // 首次导航要等启动时的登录恢复完成（App.vue 的 boot），否则已登录用户会先被送到登录页再弹回来
+  await auth.restored;
   if (to.meta.public) return auth.isLoggedIn && to.name === 'login' ? { path: '/' } : true;
-  if (!auth.isLoggedIn) return { name: 'login', query: to.fullPath && to.fullPath !== '/' ? { redirect: to.fullPath } : {} };
+  // 默认入口（/ 与 /overview，即用户没指定具体页面）不记 redirect，登录页 URL 保持干净；其他页面记住，登录后回来
+  if (!auth.isLoggedIn) return { name: 'login', query: to.fullPath === '/' || to.fullPath === '/overview' ? {} : { redirect: to.fullPath } };
   const need = to.meta.permission as Parameters<typeof auth.can>[0] | undefined;
   if (need && !auth.can(need)) return { path: '/' };
   return true;

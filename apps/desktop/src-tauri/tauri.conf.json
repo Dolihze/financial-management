@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "财务及项目管理系统",
+  "productName": "财务及项目管理",
   "version": "0.1.0",
   "identifier": "com.company.financial-management",
   "build": {

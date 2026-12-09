@@ -15,6 +15,20 @@ export function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+/**
+ * 通知桌面壳显示主窗口。窗口是隐藏创建的（避免 WebView 加载期间闪出空白 / 黑底白块），
+ * 由前端在首屏渲染出来之后调用。不在 Tauri 里（Web / 开发浏览器）什么也不做；失败也不影响使用
+ * （Rust 侧有超时兜底，到时间会自己显示窗口）。
+ */
+export async function showMainWindow(): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke('show_main_window');
+  } catch (e) {
+    console.warn('显示主窗口失败', e);
+  }
+}
+
 /** 构建时注入的服务器地址（仅用于临时覆盖：联调测试服务器；Web 跨域部署时也可用） */
 export const buildTimeServerUrl = (): string | null => (import.meta.env.VITE_API_BASE as string | undefined) || null;
 

@@ -18,10 +18,11 @@
         "minWidth": 1850,
         "minHeight": 1100,
         "center": true,
-        "maximized": true,
         "resizable": true,
         "maximizable": true,
-        "fullscreen": false
+        "fullscreen": false,
+        "visible": false,
+        "backgroundColor": "#1f2d3d"
       }
     ],
     "security": {

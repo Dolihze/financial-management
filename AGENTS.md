@@ -61,5 +61,6 @@
 - **前端不能用链接直接导航到需要登录的后端接口**（浏览器导航不带 `Authorization` 会 401）：模板下载、附件预览 / 下载一律用 `get<Blob>` 带登录态取回，再交给 `saveFileWithSystem` / `openFileWithSystem`。
 - 开发版固定端口 `17890`（后端）出现在这些地方需同步：`apps/server/src/config.ts`(`DEFAULT_PORT`)、`apps/desktop/src/api/serverUrl.ts`(`DEV_BASE`)，另外根 `package.json` 的 `dev` 脚本里 wait-on 地址也要一致（首次要初始化本地 PG，wait-on 超时放宽为 120 秒）。发布版端口由部署决定，不存在随机端口。CSP（`tauri.conf.json`）的 `connect-src` 放行 `https:` 与本机回环地址，换服务器地址无需改它；**改 CSP 必须真机验证桌面端能连上服务器**。
 - 附件在未配置 `FM_OSS_*` 时仍写本机目录（`FM_ATTACHMENTS_DIR` 或 `<数据目录>/attachments`），仅限开发 / 单机；**多实例 / 多机部署必须配置 OSS**，否则不同实例看不到彼此的文件。
+- **主窗口启动不闪白**：`tauri.conf.json` 里主窗口是 `visible: false` + `backgroundColor`（与登录页底色一致）隐藏创建，前端 `App.vue` 首屏绘制后（双层 `requestAnimationFrame`）调用 `showMainWindow()` → Rust 命令 `show_main_window` 才显示；`lib.rs` 的 `setup` 另有 8 秒兜底自动显示（前端脚本加载失败也能让用户看到窗口）。不要删 `visible:false` / 兜底中的任何一个：没有前者会重新出现空白 / 黑底白块闪烁，没有后者前端出错时窗口永远不出现。
 - `src-tauri/Cargo.toml` 里 `tauri` 依赖的 `devtools` feature 必须保留：发布版靠它支持 F12 / 右键「检查」/ Ctrl+Shift+I 打开前端开发者工具（debug 版本来就可用）。
 - `src-tauri/Cargo.toml` 的 `custom-protocol` feature 必须保持为 default：直接 `cargo build --release` 时靠它内嵌前端资源，缺了它 release 版会去连 devUrl（ERR_CONNECTION_REFUSED）。`tauri dev` 用 `--no-default-features` 关闭它，`tauri build` 自动开启。

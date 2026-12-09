@@ -40,7 +40,7 @@ type WithVersion<T> = T & { version: number };
 
 import { getDeviceId, openFileWithSystem, saveFileWithSystem } from './backend';
 
-export { buildTimeServerUrl, isTauri, resolveBackendBase } from './backend';
+export { buildTimeServerUrl, isTauri, resolveBackendBase, showMainWindow } from './backend';
 export { setBaseUrl, isVersionConflict } from './http';
 
 export interface TransactionFilter {

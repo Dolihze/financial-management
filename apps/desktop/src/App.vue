@@ -5,7 +5,7 @@ import { passwordProblem, userNameProblem } from '@fm/shared';
 import { errorMessage } from '@/utils/format';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { api, resolveBackendBase, setBaseUrl } from '@/api';
+import { api, resolveBackendBase, setBaseUrl, showMainWindow } from '@/api';
 import { setVersionConflictHandler } from '@/api/http';
 import { useAuthStore } from '@/stores/auth';
 import { useBaseStore } from '@/stores/base';
@@ -57,7 +57,13 @@ async function boot() {
   }
 }
 
-onMounted(boot);
+onMounted(() => {
+  void boot();
+  // 窗口是隐藏创建的（桌面壳 tauri.conf.json 里 visible:false）：等 Vue 把首屏（「正在连接服务器...」）
+  // 真正绘制出来后再显示，避免用户先看到 WebView 加载期间的空白 / 黑底白块。
+  // 双层 rAF：第一帧提交布局、第二帧确保已经绘制到屏幕。
+  requestAnimationFrame(() => requestAnimationFrame(() => void showMainWindow()));
+});
 
 // 使用中会话失效（刷新 token 也失败，如被管理员停用 / 改密 / 被挤下线）：回到登录页并提示
 watch(

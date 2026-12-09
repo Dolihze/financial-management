@@ -168,10 +168,36 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// 显示主窗口。窗口在配置里是隐藏创建的（`visible: false`），避免 WebView 还没渲染出内容时用户先看到
+/// 空白 / 黑底白块的闪烁；前端首屏准备好后（登录页或上次停留的页面）调用本命令再显示。
+/// 重复调用无副作用。
+#[tauri::command]
+fn show_main_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.show().map_err(|e| e.to_string())?;
+    window.set_focus().map_err(|e| e.to_string())
+}
+
+/// 兜底：前端迟迟没有通知（脚本加载失败、白屏等）时，到时间也要把窗口显示出来，
+/// 否则用户看不到任何界面，也就看不到错误信息。时间要明显长于正常启动耗时。
+const SHOW_WINDOW_FALLBACK: Duration = Duration::from_secs(8);
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![open_attachment, save_attachment])
+        .invoke_handler(tauri::generate_handler![open_attachment, save_attachment, show_main_window])
+        .setup(|app| {
+            use tauri::Manager;
+            if let Some(window) = app.get_webview_window("main") {
+                std::thread::spawn(move || {
+                    std::thread::sleep(SHOW_WINDOW_FALLBACK);
+                    // 已经显示过就不再打扰
+                    if !window.is_visible().unwrap_or(true) {
+                        let _ = window.show();
+                    }
+                });
+            }
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("运行 Tauri 应用失败");
 }

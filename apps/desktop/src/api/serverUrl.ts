@@ -2,11 +2,10 @@
  * 后端（API 服务器）地址解析。纯函数，不依赖 Tauri / DOM，便于单元测试。
  *
  * 来源优先级（从高到低）：
- *   1. 用户保存的地址（仅桌面端 Tauri：登录页「服务器地址」设置，存本机 localStorage）
- *   2. 构建时的 VITE_API_BASE（Tauri 安装包的默认服务器；Web 跨域部署时也可用）
- *   3. 开发环境固定地址 DEV_BASE（npm run dev 起的本机后端）
- *   4. Web 生产构建：同源（空串，由同域反向代理把 /api 转给后端）
- *   5. Tauri 生产构建且没有任何地址：未配置（返回 null，由界面要求用户填写）
+ *   1. 构建时的 VITE_API_BASE（临时覆盖：联调测试服务器、Web 跨域部署）
+ *   2. 开发环境固定地址 DEV_BASE（npm run dev 起的本机后端）
+ *   3. Web 生产构建：同源（空串，由同域反向代理把 /api 转给后端）
+ *   4. Tauri 生产构建：固定的正式服务器 PROD_SERVER_URL（写死在代码里，用户不能修改，也不需要填写）
  *
  * 注意：生产版绝不静默回退到 127.0.0.1，否则会悄悄连到别的程序占用的端口。
  */
@@ -14,9 +13,13 @@
 /** 开发版固定后端地址（与 apps/server/src/config.ts 的 DEFAULT_PORT 一致，`npm run dev` 的 wait-on 也依赖它） */
 export const DEV_BASE = 'http://127.0.0.1:17890';
 
+/**
+ * 桌面安装包连接的正式服务器（写死，用户不可改）。
+ * 换域名 / 换服务器时改这一处并重新打包；证书必须覆盖该域名（见 docs/deploy-single-server.md「HTTPS」）。
+ */
+export const PROD_SERVER_URL = 'https://www.hfqx.tech';
+
 export interface ServerUrlInput {
-  /** 用户保存的地址（仅 Tauri 使用） */
-  saved?: string | null;
   /** 构建时注入的 VITE_API_BASE */
   buildTime?: string | null;
   isDev: boolean;
@@ -52,15 +55,13 @@ export function parseServerUrl(raw: string): string {
 
 /**
  * 解析最终使用的服务器地址。
- * @returns 地址字符串（空串 = 同源）；null = Tauri 生产版尚未配置，界面应提示用户填写
+ * @returns 地址字符串（空串 = Web 同源）
  */
-export function resolveServerUrl(input: ServerUrlInput): string | null {
-  const saved = input.isTauri && input.saved ? normalizeServerUrl(input.saved) : '';
-  if (saved) return saved;
+export function resolveServerUrl(input: ServerUrlInput): string {
   const built = input.buildTime ? normalizeServerUrl(input.buildTime) : '';
   if (built) return built;
   if (input.isDev) return DEV_BASE;
-  return input.isTauri ? null : '';
+  return input.isTauri ? PROD_SERVER_URL : '';
 }
 
 /** 把相对路径拼到服务器地址上并返回 URL；base 为空串时按当前页面同源处理 */

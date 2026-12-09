@@ -47,7 +47,7 @@
 - 开发统一入口：`npm run dev`（本地 PG + 后端 + 前端 + Tauri 桌面窗口一起启动，关窗口即全部退出）。**开发环境登录账号**：用户名 `admin`、密码 `Admin12345`（`dev-server.ts` 在用户表为空时自动创建一次；可用 `FM_BOOTSTRAP_ADMIN_USER / FM_BOOTSTRAP_ADMIN_PASSWORD` 覆盖；开发 JWT 密钥是 `config.ts` 的 `DEV_JWT_SECRET`，**只允许开发 / 测试用，生产必须自行配置 `FM_JWT_SECRET`**）。本机不需要装 PostgreSQL：开发用 `embedded-postgres`（devDependency）自动拉起，监听 `127.0.0.1:54329`，数据目录 `%APPDATA%\financial-management\pgdata`；设置了 `DATABASE_URL` 则改连它。
 - 单独启动：`npm run dev:server`（PG + 后端）/ `npm run dev:pg -w @fm/server`（仅本地 PG）/ `npm run dev:web` / `npm run tauri:dev`（需后端已运行）
 - 前端构建验证：`npm run build:web`
-- 桌面安装包：`npm run build`（= `tauri build`，**不再打包后端**，产物在 `apps/desktop/src-tauri/target/release/bundle/nsis/`）。安装包默认连哪台服务器由构建时 `VITE_API_BASE` 决定，没设则首次启动要求用户填写；用户也可在登录页底部「服务器」切换。`server.cjs` 只用于容器镜像（`npm run bundle:docker -w @fm/server`），是纯 JS（已无原生模块），运行时必须有 `DATABASE_URL`。
+- 桌面安装包：`npm run build`（= `tauri build`，**不再打包后端**，产物在 `apps/desktop/src-tauri/target/release/bundle/nsis/`）。安装包固定连正式服务器（`serverUrl.ts` 的 `PROD_SERVER_URL`，写死、用户不可改，登录页没有服务器设置）；联调其他服务器时构建前设 `VITE_API_BASE` 临时覆盖。`server.cjs` 只用于容器镜像（`npm run bundle:docker -w @fm/server`），是纯 JS（已无原生模块），运行时必须有 `DATABASE_URL`。
 - Web 版构建：`npm run build:web`（不设 `VITE_API_BASE` = 同源，由同域反向代理转发 `/api`，见 `Dockerfile.web`）。
 - 测试用的 PG：`npm test` 经 vitest `globalSetup`（`src/testing/globalSetup.ts`）自动启一个临时嵌入式 PG（随机端口，跑完删除）；也可设 `TEST_DATABASE_URL` 指向自备 PG。每个用例一个独立 schema，不碰开发库。
 - 演示假数据：`npm run dev:demo`（演示库为空时自动生成并用它启动，开发库 `financial_management` 不受影响；已有数据直接使用，`-- --reset` 清空重建）；只生成用 `npm run seed -w @fm/server`（脚本只允许写**本机、库名含 demo / test** 的库，拒绝开发库与任何远程库；必须走服务层造数据，不要直接写 SQL）。
@@ -57,7 +57,7 @@
 
 - Node 24 + npm 11：安装脚本需显式批准（`npm approve-scripts`），esbuild 已批准。`@embedded-postgres/*` 的 postinstall 只是在 Linux / macOS 重建符号链接，Windows 上无需批准。
 - 命令行用 PowerShell 5.1 调接口传中文需显式 UTF-8 字节，否则会出现 `????`（客户端编码问题，非服务端问题）。
-- **服务器地址解析**只在 `apps/desktop/src/api/serverUrl.ts` 一处（纯函数，`serverUrl.test.ts` 覆盖）：桌面用户保存的地址 > 构建时 `VITE_API_BASE` > 开发固定地址 > Web 同源。**生产版绝不能静默回退到 `127.0.0.1`**（会连到别的程序占用的端口）；桌面生产版没有地址就停在「尚未配置服务器」。用户输入的地址由 `parseServerUrl` 校验：只接受 `https://`（本机地址除外）、不带路径。`http.ts` 用 `buildUrl` 拼 URL，baseUrl 为空串（同源）时不能再用 `new URL(baseUrl + path)`。
+- **服务器地址解析**只在 `apps/desktop/src/api/serverUrl.ts` 一处（纯函数，`serverUrl.test.ts` 覆盖）：构建时 `VITE_API_BASE`（临时覆盖）> 开发固定地址 > Web 同源 > 桌面生产版写死的 `PROD_SERVER_URL`（`https://www.hfqx.tech`）。**用户不能填写 / 修改服务器地址**（登录页与启动失败页都没有输入框，不要加回去，也不要再引入 localStorage 保存的地址）；换域名只改 `PROD_SERVER_URL` 并重新打包，证书须覆盖该域名。**生产版绝不能静默回退到 `127.0.0.1`**（会连到别的程序占用的端口）。`parseServerUrl` 仅作为地址格式校验的纯函数保留。`http.ts` 用 `buildUrl` 拼 URL，baseUrl 为空串（同源）时不能再用 `new URL(baseUrl + path)`。
 - **前端不能用链接直接导航到需要登录的后端接口**（浏览器导航不带 `Authorization` 会 401）：模板下载、附件预览 / 下载一律用 `get<Blob>` 带登录态取回，再交给 `saveFileWithSystem` / `openFileWithSystem`。
 - 开发版固定端口 `17890`（后端）出现在这些地方需同步：`apps/server/src/config.ts`(`DEFAULT_PORT`)、`apps/desktop/src/api/serverUrl.ts`(`DEV_BASE`)，另外根 `package.json` 的 `dev` 脚本里 wait-on 地址也要一致（首次要初始化本地 PG，wait-on 超时放宽为 120 秒）。发布版端口由部署决定，不存在随机端口。CSP（`tauri.conf.json`）的 `connect-src` 放行 `https:` 与本机回环地址，换服务器地址无需改它；**改 CSP 必须真机验证桌面端能连上服务器**。
 - 附件在未配置 `FM_OSS_*` 时仍写本机目录（`FM_ATTACHMENTS_DIR` 或 `<数据目录>/attachments`），仅限开发 / 单机；**多实例 / 多机部署必须配置 OSS**，否则不同实例看不到彼此的文件。

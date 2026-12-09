@@ -5,7 +5,7 @@ import { passwordProblem, userNameProblem } from '@fm/shared';
 import { errorMessage } from '@/utils/format';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { api, isTauri, resolveBackendBase, saveServerUrl, setBaseUrl } from '@/api';
+import { api, resolveBackendBase, setBaseUrl } from '@/api';
 import { setVersionConflictHandler } from '@/api/http';
 import { useAuthStore } from '@/stores/auth';
 import { useBaseStore } from '@/stores/base';
@@ -22,40 +22,17 @@ const onLoginPage = computed(() => route.name === 'login');
 const ready = ref(false);
 const failed = ref(false);
 const failMessage = ref('无法连接到服务器');
-/** 桌面端：可在失败页直接修改服务器地址（Web 同源部署没有这个概念） */
-const canEditServer = isTauri();
-const serverInput = ref('');
-/** 桌面端尚未配置服务器地址（安装包没有内置默认地址，且用户还没填过） */
-const needServer = ref(false);
-
-/** 失败页保存服务器地址后重新连接；空串 = 清除自定义地址，恢复默认 */
-async function applyServer() {
-  try {
-    saveServerUrl(serverInput.value);
-  } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : String(e));
-    return;
-  }
-  await boot();
-}
-
 /**
  * 启动流程：
- * 1. 解析服务器地址（桌面端：用户保存 > 构建时默认；Web：同源）；桌面端没有任何地址就停在「请填写服务器地址」
+ * 1. 解析服务器地址（桌面端：固定的正式服务器；Web：同源；开发：本机后端）
  * 2. 用 /api/health 确认服务器可用（网络抖动短重试几次）
  * 3. 用 refresh token 恢复登录
  */
 async function boot() {
   failed.value = false;
-  needServer.value = false;
   ready.value = false;
   try {
-    const url = resolveBackendBase();
-    if (url === null) {
-      needServer.value = true;
-      throw new Error('请先填写服务器地址（由管理员提供，例如 https://fm.example.com）');
-    }
-    setBaseUrl(url);
+    setBaseUrl(resolveBackendBase());
     for (let i = 0; ; i++) {
       try {
         if ((await api.health()).ok) break;
@@ -284,16 +261,17 @@ function onMenuSelect(index: string) {
         </el-dropdown>
       </el-header>
       <el-main>
-        <el-result v-if="failed" icon="error" :title="needServer ? '尚未配置服务器' : '无法连接服务器'" :sub-title="failMessage">
+        <el-result v-if="failed" icon="error" title="无法连接服务器" :sub-title="failMessage">
           <template #extra>
-            <div v-if="canEditServer" class="server-edit">
-              <el-input v-model="serverInput" placeholder="服务器地址，例如 https://fm.example.com" clearable @keyup.enter="applyServer" />
-              <el-button type="primary" @click="applyServer">保存并连接</el-button>
-            </div>
-            <el-button v-if="!needServer" @click="boot">重试</el-button>
+            <el-button @click="boot">重试</el-button>
           </template>
         </el-result>
-        <div v-else-if="!ready" v-loading="true" style="height: 300px" element-loading-text="正在连接服务器..." />
+        <!-- 连接中：与失败页同一版式（居中的 el-result），没有 v-loading 的白色遮罩块 -->
+        <el-result v-else-if="!ready" title="正在连接服务器..." class="connecting">
+          <template #icon>
+            <el-icon class="is-loading connecting-icon"><Loading /></el-icon>
+          </template>
+        </el-result>
         <!--
           「正在结算中」与「存档」是两条路由但共用同一个页面组件（批次 / 合同 / 项目），甘肃电信与安徽铁通又共用同一组路由。
           Vue Router 对同一组件会复用实例，只触发路由变化而不重新 onMounted，导致切换后还显示上一页的数据。

@@ -3,8 +3,7 @@ import { Lock, User } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
 import { ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { getBaseUrl, setBaseUrl } from '@/api/http';
-import { getSavedServerUrl, isTauri, resolveBackendBase, saveServerUrl } from '@/api/backend';
+
 import { useAuthStore } from '@/stores/auth';
 import { useBaseStore } from '@/stores/base';
 import { errorMessage } from '@/utils/format';
@@ -18,31 +17,6 @@ const username = ref('');
 const password = ref('');
 const loading = ref(false);
 const error = ref('');
-
-/** 桌面端可在登录页切换服务器（测试 / 正式环境）；Web 与服务器同源，不需要 */
-const canEditServer = isTauri();
-const showServer = ref(false);
-const serverInput = ref(getSavedServerUrl() ?? '');
-const currentServer = ref(getBaseUrl());
-
-function applyServer() {
-  try {
-    saveServerUrl(serverInput.value);
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-    return;
-  }
-  const url = resolveBackendBase();
-  if (url === null) {
-    error.value = '请填写服务器地址';
-    return;
-  }
-  setBaseUrl(url);
-  currentServer.value = getBaseUrl();
-  error.value = '';
-  ElMessage.success(`已切换服务器：${currentServer.value}`);
-  showServer.value = false;
-}
 
 async function submit() {
   if (!username.value.trim() || !password.value) {
@@ -107,16 +81,6 @@ async function submit() {
             <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" class="login-error" />
             <el-button type="primary" size="large" class="login-btn" :loading="loading" @click="submit">登 录</el-button>
           </el-form>
-          <div v-if="canEditServer" class="server-box">
-            <el-link type="info" :underline="false" @click="showServer = !showServer">
-              <el-icon><Connection /></el-icon>
-              <span class="server-text">服务器：{{ currentServer || '（未配置）' }}</span>
-            </el-link>
-            <div v-if="showServer" class="server-edit-row">
-              <el-input v-model="serverInput" placeholder="https://fm.example.com（留空 = 恢复默认）" clearable @keyup.enter="applyServer" />
-              <el-button @click="applyServer">保存</el-button>
-            </div>
-          </div>
         </div>
       </section>
     </div>
@@ -248,22 +212,7 @@ async function submit() {
   letter-spacing: 6px;
   box-shadow: 0 8px 18px rgba(64, 158, 255, 0.35);
 }
-.server-box {
-  margin-top: 26px;
-  padding-top: 18px;
-  border-top: 1px dashed #e4e7ed;
-  text-align: center;
-  font-size: 16px;
-}
-.server-text {
-  margin-left: 4px;
-  word-break: break-all;
-}
-.server-edit-row {
-  display: flex;
-  gap: 8px;
-  margin-top: 10px;
-}
+
 
 /* ---------- 窄窗口 ---------- */
 @media (max-width: 520px) {

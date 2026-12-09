@@ -1,34 +1,32 @@
 import { describe, expect, it } from 'vitest';
-import { buildUrl, DEV_BASE, normalizeServerUrl, parseServerUrl, resolveServerUrl } from './serverUrl';
+import { buildUrl, DEV_BASE, normalizeServerUrl, parseServerUrl, PROD_SERVER_URL, resolveServerUrl } from './serverUrl';
 
 describe('resolveServerUrl', () => {
-  it('Tauri：用户保存的地址优先于构建时地址', () => {
-    expect(resolveServerUrl({ saved: 'https://a.example.com/', buildTime: 'https://b.example.com', isDev: false, isTauri: true })).toBe('https://a.example.com');
+  it('正式服务器地址写死为 https://www.hfqx.tech（且是合法的 https 地址）', () => {
+    expect(PROD_SERVER_URL).toBe('https://www.hfqx.tech');
+    expect(parseServerUrl(PROD_SERVER_URL)).toBe(PROD_SERVER_URL);
   });
 
-  it('Tauri：没保存就用构建时地址', () => {
+  it('Tauri 生产版：没有构建时覆盖 → 固定连正式服务器，绝不回退到 127.0.0.1，也不要求用户填写', () => {
+    const url = resolveServerUrl({ isDev: false, isTauri: true });
+    expect(url).toBe(PROD_SERVER_URL);
+    expect(url).not.toMatch(/127\.0\.0\.1|localhost/);
+    expect(resolveServerUrl({ buildTime: '', isDev: false, isTauri: true })).toBe(PROD_SERVER_URL);
+  });
+
+  it('Tauri：构建时 VITE_API_BASE 可临时覆盖（联调测试服务器），末尾斜杠会被去掉', () => {
     expect(resolveServerUrl({ buildTime: 'https://b.example.com/', isDev: false, isTauri: true })).toBe('https://b.example.com');
   });
 
-  it('Tauri 生产版没有任何地址 → null（要求用户填写），绝不回退到 127.0.0.1', () => {
-    expect(resolveServerUrl({ isDev: false, isTauri: true })).toBeNull();
-    expect(resolveServerUrl({ saved: '  ', buildTime: '', isDev: false, isTauri: true })).toBeNull();
-  });
-
-  it('Web 生产版：没配 VITE_API_BASE → 同源（空串）；配了就用它', () => {
+  it('Web 生产版：没配 VITE_API_BASE → 同源（空串，不使用写死的桌面端地址）；配了就用它', () => {
     expect(resolveServerUrl({ isDev: false, isTauri: false })).toBe('');
     expect(resolveServerUrl({ buildTime: 'https://api.example.com', isDev: false, isTauri: false })).toBe('https://api.example.com');
   });
 
-  it('Web 不读取「用户保存的地址」（那是桌面端专属设置）', () => {
-    expect(resolveServerUrl({ saved: 'https://evil.example.com', isDev: false, isTauri: false })).toBe('');
-  });
-
-  it('开发环境：没有别的来源时用固定开发地址；构建时地址 / 保存的地址仍可覆盖', () => {
+  it('开发环境：没有别的来源时用固定开发地址（桌面开发窗口也连本机后端）；构建时地址仍可覆盖', () => {
     expect(resolveServerUrl({ isDev: true, isTauri: false })).toBe(DEV_BASE);
     expect(resolveServerUrl({ isDev: true, isTauri: true })).toBe(DEV_BASE);
     expect(resolveServerUrl({ buildTime: 'http://127.0.0.1:9', isDev: true, isTauri: false })).toBe('http://127.0.0.1:9');
-    expect(resolveServerUrl({ saved: 'http://127.0.0.1:8', isDev: true, isTauri: true })).toBe('http://127.0.0.1:8');
   });
 });
 

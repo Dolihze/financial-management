@@ -37,7 +37,7 @@ financial-management/
 ```
 
 - 桌面端（Tauri）和 Web 是**同一套前端**，都是纯客户端，只通过 `src/api/` 访问后端；桌面壳不再随包启动后端（原 sidecar、Job Object、随机端口、后端日志均已移除），只保留窗口与附件「用系统程序打开 / 另存为」。
-- **服务器地址**（`src/api/serverUrl.ts`，按优先级）：① 桌面端用户保存的地址（登录页底部「服务器」可改，仅 Tauri，存本机 localStorage）② 构建时 `VITE_API_BASE`（桌面安装包的默认服务器）③ 开发环境固定 `http://127.0.0.1:17890` ④ Web 生产版：**同源**（空串，由 Nginx 把 `/api` 转给后端）。**桌面生产版没有任何地址时不会回退到本机**，而是停在「尚未配置服务器」让用户填写。用户填写的地址只接受 `https://`（本机地址除外）且不带路径。
+- **服务器地址**（`src/api/serverUrl.ts`，按优先级）：① 构建时 `VITE_API_BASE`（临时覆盖，联调用）② 开发环境固定 `http://127.0.0.1:17890` ③ Web 生产版：**同源**（空串，由 Nginx 把 `/api` 转给后端）④ 桌面生产版：写死的正式服务器 `PROD_SERVER_URL`（`https://www.hfqx.tech`），**用户不能修改、也不需要填写**，永远不会回退到本机。
 - **Web 与 API 同域**：静态站与 `/api` 在同一个域名下（`Dockerfile.web` + `deploy/nginx.conf.template`），所以 Web 不需要 CORS，refresh Cookie 的 `SameSite=Strict` 照常可用。桌面端跨源访问同一个 API 域名（Tauri 的 Origin 是 `http://tauri.localhost`，非 Windows 为 `tauri://localhost`），**后端 CORS 是白名单（`apps/server/src/cors.ts`）：内置放行这两个 Tauri 来源，额外来源（如测试域名）用 `FM_CORS_ORIGINS` 配置，绝不反射任意来源**。
 - **开发版端口**：后端固定 `17890`（`npm run dev` 的 wait-on 依赖它），前端 `1420`。
 - 后端默认只监听 `127.0.0.1`；容器 / 云服务器部署通过环境变量 `FM_HOST=0.0.0.0` 对外监听。**HTTPS 在云负载均衡（阿里云 SLB / ALB）终止**，web 容器只监听 80，上线必须设 `FM_COOKIE_SECURE=1`；在反向代理后面还要设 `FM_TRUST_PROXY=1`（让后端取到真实客户端 IP；**没有代理时必须保持关闭**）。
@@ -102,7 +102,7 @@ docker compose up -d --build    # 构建并启动 后端 + web（Nginx）；访�
 - [ ] OSS：桶私有、版本控制 + 防误删 + 服务端加密已开启；RAM 子账号最小权限。
 - [ ] **手工演练一次**：RDS 按时间点克隆到新实例并登录抽查（记录耗时 = 真实 RTO）；OSS 误删后能找回；详见 [docs/backup-restore.md](docs/backup-restore.md) 第四节。
 - [ ] 监控告警：用云监控 / SLS 对 `/api/ready`（连续失败）、容器重启次数、5xx 比例、备份脚本日志里的「失败」关键字配置告警，指定接收人。
-- [ ] **桌面端真机验证**：安装包连正式域名，试登录、切换服务器、模板下载、附件打开、一次版本冲突提示（CSP 与 CORS 都改过，必须真机确认）。
+- [ ] **桌面端真机验证**：安装包连正式域名（写死的 `PROD_SERVER_URL`），试登录、退出再登录、模板下载、附件打开、一次版本冲突提示（CSP 与 CORS 都改过，必须真机确认）。
 - 本机无 Docker 时的等价自检：`npm run bundle:docker -w @fm/server` 能生成 `apps/server/dist-docker/server.cjs`，在空目录里 `node server.cjs` 能加载并校验配置。
 
 ## 核心数据规则（不要破坏）
@@ -147,9 +147,10 @@ npm run seed -w @fm/server -- --reset
 
 # 桌面安装包（产物在 apps/desktop/src-tauri/target/release/bundle/nsis/）
 npm run build                    # = tauri build，不再打包后端 / Node 运行时
-# 安装包默认连哪台服务器由构建时的 VITE_API_BASE 决定，例如（PowerShell）：
-#   $env:VITE_API_BASE = "https://fm.example.com"; npm run build
-# 没设置时，安装后第一次启动会提示用户填写服务器地址；登录页底部「服务器」可随时切换。
+# 安装包固定连正式服务器 https://www.hfqx.tech（写死在 apps/desktop/src/api/serverUrl.ts 的 PROD_SERVER_URL，
+# 用户不能修改，登录页没有服务器设置）。换域名 / 换服务器时改这一处并重新打包。
+# 临时联调别的服务器时，可在构建时用 VITE_API_BASE 覆盖，例如（PowerShell）：
+#   $env:VITE_API_BASE = "https://test.example.com"; npm run build
 # Web 版：npm run build:web（不设 VITE_API_BASE = 同源，需要由同域反向代理转发 /api，见「部署」一节的 Dockerfile.web）
 ```
 

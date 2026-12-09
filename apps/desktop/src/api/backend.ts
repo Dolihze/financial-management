@@ -1,56 +1,29 @@
 /**
  * 与运行环境（Tauri 桌面窗口 / 浏览器）相关的能力：
- * - 服务器地址的读取与保存（解析规则见 ./serverUrl.ts）；
+ * - 服务器地址的解析（规则见 ./serverUrl.ts；桌面端连固定的正式服务器，用户不能修改）；
  * - 附件「用系统程序打开 / 另存为」（Tauri 走系统能力，浏览器走标准下载）。
  *
  * 桌面端不再随包启动后端：它和 Web 一样，作为客户端连接远程服务器。
  */
 import { invoke } from '@tauri-apps/api/core';
-import { parseServerUrl, resolveServerUrl } from './serverUrl';
+import { resolveServerUrl } from './serverUrl';
 
 export { DEV_BASE } from './serverUrl';
-
-/** 桌面端用户保存的服务器地址（登录页「服务器地址」设置）；Web 不使用 */
-const SERVER_URL_KEY = 'fm_server_url';
 
 /** 是否运行在 Tauri 窗口里 */
 export function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-/** 读取桌面端保存的服务器地址 */
-export function getSavedServerUrl(): string | null {
-  try {
-    return localStorage.getItem(SERVER_URL_KEY);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 校验并保存桌面端的服务器地址（空串 = 清除，恢复为构建时默认地址）。
- * @returns 保存后的规范化地址；清除时返回 null
- */
-export function saveServerUrl(raw: string): string | null {
-  if (!raw.trim()) {
-    localStorage.removeItem(SERVER_URL_KEY);
-    return null;
-  }
-  const url = parseServerUrl(raw);
-  localStorage.setItem(SERVER_URL_KEY, url);
-  return url;
-}
-
-/** 构建时注入的默认服务器地址（桌面安装包默认连它；Web 跨域部署时也可用） */
+/** 构建时注入的服务器地址（仅用于临时覆盖：联调测试服务器；Web 跨域部署时也可用） */
 export const buildTimeServerUrl = (): string | null => (import.meta.env.VITE_API_BASE as string | undefined) || null;
 
 /**
  * 解析当前应使用的服务器地址。
- * @returns 地址（空串 = 同源）；null = 桌面端尚未配置，界面需要让用户填写
+ * @returns 地址（空串 = Web 同源）
  */
-export function resolveBackendBase(): string | null {
+export function resolveBackendBase(): string {
   return resolveServerUrl({
-    saved: getSavedServerUrl(),
     buildTime: buildTimeServerUrl(),
     isDev: import.meta.env.DEV,
     isTauri: isTauri()

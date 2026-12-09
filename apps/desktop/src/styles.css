@@ -377,13 +377,10 @@ body {
   gap: 6px;
 }
 
-/* 启动失败页（桌面端）：服务器地址输入 */
-.server-edit {
-  display: flex;
-  gap: 8px;
-  width: 520px;
-  max-width: 90vw;
-  margin: 0 auto 12px;
+/* 启动连接中：与「无法连接服务器」失败页同一版式，图标位置放旋转的加载图标（颜色用主色，大小与错误图标一致） */
+.connecting-icon {
+  font-size: 64px;
+  color: var(--el-color-primary);
 }
 
 /* 项目「是/否」切换确认框（ElMessageBox customClass）：加宽，避免「往来单位：」等标签被挤成两行；标签固定宽度对齐，控件撑满 */

@@ -10,6 +10,7 @@ import { setVersionConflictHandler } from '@/api/http';
 import { useAuthStore } from '@/stores/auth';
 import { useBaseStore } from '@/stores/base';
 import { areaKeyOf, areaOfKey, projectMenuIndex, PROJECT_MENU_ROUTE, type ProjectMenuKind } from '@/utils/projectRoutes';
+import StartupView from '@/views/StartupView.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -220,7 +221,9 @@ function onMenuSelect(index: string) {
 </script>
 
 <template>
-  <router-view v-if="onLoginPage && ready" />
+  <!-- 启动中 / 连接失败：全屏启动页，不渲染侧边栏与标题栏（此时还不知道是否已登录，不能暴露菜单） -->
+  <StartupView v-if="failed || !ready" :failed="failed" :message="failMessage" @retry="boot" />
+  <router-view v-else-if="onLoginPage" />
   <el-container v-else style="height: 100%">
     <el-aside width="220px" class="app-aside">
       <div class="app-brand">财务及项目管理</div>
@@ -277,24 +280,13 @@ function onMenuSelect(index: string) {
         </el-dropdown>
       </el-header>
       <el-main>
-        <el-result v-if="failed" icon="error" title="无法连接服务器" :sub-title="failMessage">
-          <template #extra>
-            <el-button @click="boot">重试</el-button>
-          </template>
-        </el-result>
-        <!-- 连接中：与失败页同一版式（居中的 el-result），没有 v-loading 的白色遮罩块 -->
-        <el-result v-else-if="!ready" title="正在连接服务器..." class="connecting">
-          <template #icon>
-            <el-icon class="is-loading connecting-icon"><Loading /></el-icon>
-          </template>
-        </el-result>
         <!--
           「正在结算中」与「存档」是两条路由但共用同一个页面组件（批次 / 合同 / 项目），甘肃电信与安徽铁通又共用同一组路由。
           Vue Router 对同一组件会复用实例，只触发路由变化而不重新 onMounted，导致切换后还显示上一页的数据。
           用「路由名 + 区域标识」作 key，切换路由或区域就重建组件、重新加载；
           同一路由下改参数（如换批次）仍由各页面自己的 watch 处理，不会整页重建。
         -->
-        <router-view v-else v-slot="{ Component, route: r }">
+        <router-view v-slot="{ Component, route: r }">
           <component :is="Component" :key="`${String(r.name)}:${String(r.params.areaKey ?? '')}`" />
         </router-view>
       </el-main>

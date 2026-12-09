@@ -1,0 +1,35 @@
+# 单机内置 HTTPS（没有云负载均衡，证书直接装在 web 容器的 Nginx 上）。
+# 与另外两个文件叠加使用，**放在最后**：
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.https.yml up -d --build
+#
+# 前置条件（详见 docs/deploy-single-server.md「HTTPS」一节）：
+#   1. 域名已解析到本服务器公网 IP，且已备案；安全组放行 80 与 443；
+#   2. 证书文件放在服务器的 ./certs/ 目录：fullchain.pem（证书）、privkey.pem（私钥）。该目录已在 .gitignore，不进仓库与镜像；
+#   3. .env 里设置 FM_SERVER_NAMES / FM_PRIMARY_HOST，并把 FM_COOKIE_SECURE 改为 1。
+#
+# 与云负载均衡形态的区别：这里 Nginx 前面没有可信代理，所以挂载的是 nginx-https.conf.template
+# （不使用 X-Forwarded-*，客户端伪造的头不会被采信）。FM_REAL_IP_FROM 在此形态下不起作用。
+services:
+  web:
+    # 整体替换端口：80 只做跳转，443 提供站点。!override 需要 docker compose v2.24 及以上
+    ports: !override
+      - "80:80"
+      - "443:443"
+    environment:
+      # 证书覆盖的域名（空格分隔，会写进 nginx 的 server_name）。必须在 .env 里设置，缺失则 compose 直接报错
+      FM_SERVER_NAMES: ${FM_SERVER_NAMES:?请在 .env 里设置 FM_SERVER_NAMES（如 www.example.com example.com，空格分隔）}
+      # 80 跳转的目标主域名（固定值，不取请求的 Host，避免开放重定向）
+      FM_PRIMARY_HOST: ${FM_PRIMARY_HOST:?请在 .env 里设置 FM_PRIMARY_HOST（如 www.example.com）}
+    volumes:
+      # 覆盖镜像里的默认模板（官方镜像启动时渲染 /etc/nginx/templates/*.template）
+      - ./deploy/nginx-https.conf.template:/etc/nginx/templates/default.conf.template:ro
+      # 证书与私钥只读挂入，不进镜像
+      - ./certs:/etc/nginx/certs:ro
+    healthcheck:
+      # 80 上的 /healthz 不跳转，沿用 Dockerfile 里同样的检查方式
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3

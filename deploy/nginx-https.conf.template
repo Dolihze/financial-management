@@ -1,0 +1,172 @@
+# 单机内置 HTTPS 形态（没有云负载均衡）：证书直接装在本 Nginx 上，由 docker-compose.https.yml 把本文件挂载为
+# /etc/nginx/templates/default.conf.template，覆盖镜像里默认的「负载均衡终止 HTTPS」模板（nginx.conf.template）。
+#
+# 与 nginx.conf.template 的关键区别（安全相关，改之前先读完）：
+#   - 本容器就是 TLS 的终点，**前面没有可信代理**：不使用 real_ip / X-Forwarded-*，客户端发来的这些头一律不采信；
+#     $remote_addr 就是 TCP 对端真实 IP（docker 的 80 / 443 端口映射不做 SNAT 改写源地址时成立，见 docs/deploy-single-server.md）。
+#   - 传给后端的 X-Forwarded-Proto 由 $scheme 决定（443 = https），后端据此判断是否 HTTPS；
+#   - 传给后端的 X-Forwarded-For 只有 $remote_addr 一个值（fm-proxy.conf 里已是如此），客户端伪造的头不会透传；
+#   - HSTS 只在 443 的响应上下发（用 $scheme，因为这里没有「原始协议」被代理改写的问题）。
+# 只替换 ${FM_UPSTREAM}、${FM_SERVER_NAMES}、${FM_PRIMARY_HOST}（见 Dockerfile.web 的 NGINX_ENVSUBST_FILTER=^FM_）。
+#
+# 证书文件由 docker-compose.https.yml 挂载到 /etc/nginx/certs/：fullchain.pem（证书链）、privkey.pem（私钥）。
+
+# 兼容 fm-proxy.conf / fm-security-headers.conf 里引用的变量名：
+# 这里没有代理层，原始协议就是 $scheme；HSTS 只在 https 时有值。
+map $scheme $fm_proto {
+    default $scheme;
+}
+map $scheme $fm_hsts {
+    default "";
+    https   "max-age=31536000";
+}
+
+# ---------- 限流（与 nginx.conf.template 一致；key 是 TCP 对端真实 IP） ----------
+limit_req_zone  $binary_remote_addr zone=fm_api:10m  rate=30r/s;
+limit_req_zone  $binary_remote_addr zone=fm_auth:10m rate=30r/m;
+limit_conn_zone $binary_remote_addr zone=fm_conn:10m;
+limit_req_status  429;
+limit_conn_status 429;
+
+# ---------- 80：只做跳转与健康检查 ----------
+server {
+    listen 80;
+    server_name ${FM_SERVER_NAMES};
+    server_tokens off;
+
+    # 容器健康检查走本机明文，不跳转
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # 其余一律 301 到 https 的主域名；路径与参数原样保留。
+    # 固定用配置里的主域名，不拼 $host：避免 Host 头被伪造后变成「开放重定向」。
+    location / {
+        return 301 https://${FM_PRIMARY_HOST}$request_uri;
+    }
+}
+
+# ---------- 80：未知域名（例如直接用 IP 访问）也只做跳转，不提供任何内容 ----------
+server {
+    listen 80 default_server;
+    server_name _;
+    server_tokens off;
+
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    location / {
+        return 301 https://${FM_PRIMARY_HOST}$request_uri;
+    }
+}
+
+# ---------- 443：未知域名 / 直接用 IP 访问：拒绝握手后的任何内容 ----------
+# 444 = 不返回任何响应直接断开连接。证书里没有 IP，浏览器本来也会报错，这里不让它拿到站点内容。
+server {
+    listen 443 ssl default_server;
+    server_name _;
+    server_tokens off;
+
+    ssl_certificate     /etc/nginx/certs/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/privkey.pem;
+
+    return 444;
+}
+
+# ---------- 443：正式站点 ----------
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${FM_SERVER_NAMES};
+
+    ssl_certificate     /etc/nginx/certs/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/privkey.pem;
+
+    # 只启用 TLS 1.2 / 1.3（TLS 1.0 / 1.1 已被主流浏览器废弃）；密码套件用 nginx 默认的安全集合，不手写
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:fm_ssl:10m;
+    ssl_session_timeout 1d;
+    # 不使用 session ticket：ticket 密钥在容器里不轮换，会削弱前向保密
+    ssl_session_tickets off;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # 与后端 multipart 的 20MB 单文件上限对齐，留一点表单开销余量
+    client_max_body_size 25m;
+    # 慢速攻击防护：请求头 / 请求体必须在合理时间内发完
+    client_header_timeout 15s;
+    client_body_timeout   60s;
+    send_timeout          60s;
+    server_tokens off;
+
+    limit_conn fm_conn 50;
+
+    include /etc/nginx/fm-security-headers.conf;
+
+    # 容器健康检查，不经过后端、不限流
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # 登录 / 刷新 / 登出：更严格的限流，防暴力破解与撞库（突发 10 个，超出直接 429）
+    location ~ ^/api/auth/(login|refresh|logout)$ {
+        limit_req zone=fm_auth burst=10 nodelay;
+        include /etc/nginx/fm-proxy.conf;
+    }
+
+    # 管理员网页恢复：上传本机下载的备份（.dump，后端限 200MB）。只放宽这一个精确路径的请求体大小，其余接口仍是 25MB。
+    # 超时不放宽：后端的 requestTimeout（130s）是 Node 服务器级的全局设置，不能按路径区分；
+    # 所以这里的 proxy_*_timeout 沿用 fm-proxy.conf 的 120s（必须小于后端的 130s）。
+    # 关闭请求缓冲：大文件直接流给后端写盘，不先在 nginx 容器里落一份临时文件。
+    location = /api/backups/restore/upload {
+        limit_req zone=fm_api burst=5 nodelay;
+        client_max_body_size 210m;
+        # 与 nginx.conf.template 相同：nginx 不允许在 include 之后覆盖 proxy_request_buffering，所以单独写一份。
+        # **改了 fm-proxy.conf 的头 / 超时 / upstream 时，这里必须同步修改**，deployConfig.test.ts 会比对。
+        proxy_pass http://${FM_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $fm_proto;
+        proxy_set_header X-Request-Id $request_id;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+        proxy_request_buffering off;
+    }
+
+    # 其余 API
+    location /api/ {
+        limit_req zone=fm_api burst=60 nodelay;
+        include /etc/nginx/fm-proxy.conf;
+    }
+
+    # 带内容哈希的构建产物可长期缓存
+    location /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        include /etc/nginx/fm-security-headers.conf;
+        try_files $uri =404;
+    }
+
+    # 入口页不缓存，保证发布后用户拿到新版本
+    location = /index.html {
+        add_header Cache-Control "no-cache" always;
+        include /etc/nginx/fm-security-headers.conf;
+    }
+
+    # 前端用 hash 路由，不需要 history fallback；未知路径直接 404
+    location / {
+        try_files $uri $uri/ =404;
+    }
+}

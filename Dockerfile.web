@@ -20,6 +20,7 @@ FROM nginx:1.27-alpine
 # 主配置模板（官方镜像会把 /etc/nginx/templates/*.template 渲染到 /etc/nginx/conf.d/，在 http 块里被 include，
 # 所以模板里可以直接写 limit_req_zone / map / set_real_ip_from 等 http 级指令）
 COPY deploy/nginx.conf.template /etc/nginx/templates/default.conf.template
+# 单机内置 HTTPS 的模板不在镜像里生效：由 docker-compose.https.yml 挂载覆盖上面这个默认模板（默认形态仍是云负载均衡终止 HTTPS）
 # 公共片段：同样需要变量渲染的（反代设置）放 templates 目录之外用 envsubst 渲染；不含变量的原样复制
 COPY deploy/fm-security-headers.conf /etc/nginx/fm-security-headers.conf
 COPY deploy/fm-proxy.conf /etc/nginx/fm-proxy.conf.template

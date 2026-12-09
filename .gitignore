@@ -17,3 +17,8 @@ apps/desktop/src-tauri/gen/
 .vscode/*
 !.vscode/extensions.json
 .idea/
+
+# HTTPS 证书与私钥（只放服务器上，绝不提交）
+certs/
+*.pem
+*.key

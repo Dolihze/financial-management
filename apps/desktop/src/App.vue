@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { PROJECT_AREAS, type Permission } from '@fm/shared';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { passwordProblem, userNameProblem } from '@fm/shared';
 import { errorMessage } from '@/utils/format';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
@@ -128,6 +128,15 @@ async function savePassword() {
 }
 
 async function onLogout() {
+  try {
+    await ElMessageBox.confirm('确定要退出登录吗？', '退出登录', {
+      confirmButtonText: '退出登录',
+      cancelButtonText: '取消',
+      type: 'warning',
+    });
+  } catch {
+    return; // 用户取消
+  }
   await auth.logout();
   base.accounts = [];
   base.categories = [];

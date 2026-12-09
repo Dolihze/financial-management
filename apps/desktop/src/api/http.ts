@@ -109,6 +109,37 @@ async function send<T>(make: () => Promise<Response>, opts: { auth?: boolean } =
 
 const CRED: RequestInit = { credentials: 'include' };
 
+/** 普通请求的超时：网络被防火墙 / 代理悬挂（既不通也不拒绝）时 fetch 永不返回，界面会一直转圈 */
+const REQUEST_TIMEOUT_MS = 30_000;
+/** 启动探测（/api/health）的超时：要快速判断「连不上」 */
+const PROBE_TIMEOUT_MS = 8_000;
+
+/**
+ * 带超时的 fetch：超时 / 网络错误转成带中文原因的 Error。
+ * 超时只覆盖「收到响应头」之前；上传 / 下载大文件（timeoutMs = 0）不设超时，由用户自己等待。
+ */
+async function fetchWithTimeout(input: URL, init: RequestInit, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Response> {
+  if (timeoutMs <= 0) return fetch(input, init);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: ctrl.signal });
+  } catch (e) {
+    if (ctrl.signal.aborted) throw new Error(`连接服务器超时（${Math.round(timeoutMs / 1000)} 秒无响应），请检查网络、代理或防火墙设置`);
+    throw new Error(`无法访问服务器 ${baseUrl || location.origin}（${e instanceof Error ? e.message : String(e)}），请检查网络、代理、防火墙，或系统时间是否正确`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 文件下载类接口（附件 / 备份 / 模板）：体积可能很大，不设整体超时 */
+const isFileTransfer = (path: string): boolean => /\/file$/.test(path) || path.includes('/template');
+
+/** 启动探测：访问 /api/health，短超时，让启动页能尽快给出明确的失败原因而不是一直转圈 */
+export async function probe<T>(path: string): Promise<T> {
+  return handle<T>(await fetchWithTimeout(url(path), { ...CRED, headers: headers() }, PROBE_TIMEOUT_MS));
+}
+
 export async function get<T>(path: string, query?: Record<string, unknown>): Promise<T> {
   const build = () => {
     const u = url(path);
@@ -117,7 +148,7 @@ export async function get<T>(path: string, query?: Record<string, unknown>): Pro
         if (v !== undefined && v !== null && v !== '') u.searchParams.set(k, String(v));
       }
     }
-    return fetch(u, { ...CRED, headers: headers() });
+    return fetchWithTimeout(u, { ...CRED, headers: headers() }, isFileTransfer(path) ? 0 : REQUEST_TIMEOUT_MS);
   };
   return send<T>(build);
 }
@@ -125,7 +156,7 @@ export async function get<T>(path: string, query?: Record<string, unknown>): Pro
 export async function post<T>(path: string, body?: unknown, opts: { auth?: boolean } = {}): Promise<T> {
   return send<T>(
     () =>
-      fetch(url(path), {
+      fetchWithTimeout(url(path), {
         ...CRED,
         method: 'POST',
         headers: headers({ 'Content-Type': 'application/json' }),
@@ -137,7 +168,7 @@ export async function post<T>(path: string, body?: unknown, opts: { auth?: boole
 
 export async function patch<T>(path: string, body: unknown): Promise<T> {
   return send<T>(() =>
-    fetch(url(path), { ...CRED, method: 'PATCH', headers: headers({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) })
+    fetchWithTimeout(url(path), { ...CRED, method: 'PATCH', headers: headers({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) })
   );
 }
 
@@ -146,7 +177,7 @@ export async function del<T>(path: string, query?: Record<string, unknown>): Pro
   const build = () => {
     const u = url(path);
     if (query) for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null) u.searchParams.set(k, String(v));
-    return fetch(u, { ...CRED, method: 'DELETE', headers: headers() });
+    return fetchWithTimeout(u, { ...CRED, method: 'DELETE', headers: headers() });
   };
   return send<T>(build);
 }
@@ -157,7 +188,7 @@ export async function upload<T>(path: string, file: File, query?: Record<string,
     form.append('file', file);
     const u = url(path);
     if (query) for (const [k, v] of Object.entries(query)) u.searchParams.set(k, v);
-    return fetch(u, { ...CRED, method: 'POST', headers: headers(), body: form });
+    return fetchWithTimeout(u, { ...CRED, method: 'POST', headers: headers(), body: form }, 0);
   };
   return send<T>(build);
 }

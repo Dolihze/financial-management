@@ -33,7 +33,7 @@ import type {
   TransactionSubType,
   TransactionType
 } from '@fm/shared';
-import { del, get, patch, post, upload } from './http';
+import { del, get, patch, post, probe, upload } from './http';
 
 /** 乐观锁：所有修改 / 归档 / 删除都必须带上打开编辑页时拿到的 version（缺失后端返回 400，过期返回 409 VERSION_CONFLICT） */
 type WithVersion<T> = T & { version: number };
@@ -69,7 +69,7 @@ export interface TransactionSummary {
 }
 
 export const api = {
-  health: () => get<{ ok: boolean }>('/api/health'),
+  health: () => probe<{ ok: boolean }>('/api/health'),
 
   accounts: {
     list: () => get<Account[]>('/api/accounts'),

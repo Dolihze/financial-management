@@ -33,11 +33,12 @@ async function boot() {
   ready.value = false;
   try {
     setBaseUrl(resolveBackendBase());
+    // 每次探测自带 8 秒超时（api.health），最多 3 次：网络被悬挂时最长约 25 秒后给出明确的错误和「重试」按钮
     for (let i = 0; ; i++) {
       try {
         if ((await api.health()).ok) break;
       } catch (e) {
-        if (i >= 5) throw e;
+        if (i >= 2) throw e;
       }
       await new Promise((r) => setTimeout(r, 500));
     }

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { Lock, User } from '@element-plus/icons-vue';
+import { Close, Lock, User } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
-import { ref } from 'vue';
+import { onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
+import { credentialsSupported, listSavedAccounts, removeSavedAccount, saveAccount, type SavedAccount } from '@/api/credentials';
 import { useAuthStore } from '@/stores/auth';
 import { useBaseStore } from '@/stores/base';
 import { errorMessage } from '@/utils/format';
@@ -18,6 +19,76 @@ const password = ref('');
 const loading = ref(false);
 const error = ref('');
 
+/**
+ * 「记住账号」：仅桌面端提供。密码由桌面壳用 Windows DPAPI 加密存在本机，不经过后端、不入库
+ * （见 src-tauri/src/credentials.rs）。Web 端 supported 为 false，下面的界面都不显示。
+ */
+const supported = credentialsSupported();
+const rememberAccount = ref(true);
+/** 已保存的账号（最近登录的在前） */
+const savedAccounts = ref<SavedAccount[]>([]);
+
+onMounted(async () => {
+  if (!supported) return;
+  savedAccounts.value = await listSavedAccounts();
+  // 默认填上最近登录的账号和密码，与常见「记住密码」体验一致
+  const last = savedAccounts.value[0];
+  if (last) fill(last);
+});
+
+function fill(account: SavedAccount) {
+  username.value = account.username;
+  password.value = account.password;
+}
+
+/**
+ * 账号输入框的候选：聚焦时给全部已保存账号（输入框里已有最近账号，按它过滤就只剩自己一项，等于没弹）；
+ * 用户手动输入后按内容过滤，没有匹配就不弹窗，方便输入新账号。
+ */
+let justFocused = false;
+const onAccountFocus = () => {
+  justFocused = true;
+};
+const onAccountInput = () => {
+  justFocused = false;
+};
+function queryAccounts(text: string, cb: (list: SavedAccount[]) => void) {
+  if (justFocused) {
+    justFocused = false;
+    cb(savedAccounts.value);
+    return;
+  }
+  const kw = (text || '').trim();
+  cb(kw ? savedAccounts.value.filter((a) => a.username.includes(kw)) : savedAccounts.value);
+}
+
+/** 选中候选账号：密码自动填入 */
+function onSelectAccount(item: Record<string, unknown>) {
+  fill(item as unknown as SavedAccount);
+}
+
+/** 删除某个已保存账号（× 按钮）；删的正是当前输入的账号时同时清空密码 */
+async function removeAccount(account: SavedAccount) {
+  if (!(await removeSavedAccount(account.username))) {
+    ElMessage.error('删除失败，请稍后重试');
+    return;
+  }
+  savedAccounts.value = savedAccounts.value.filter((a) => a.username !== account.username);
+  if (username.value === account.username) password.value = '';
+  ElMessage.success('已删除保存的账号');
+}
+
+/** 登录成功后：勾选 -> 保存 / 更新该账号；未勾选 -> 只清除该账号的记录（其它账号保留） */
+async function persistAccount(name: string, pwd: string) {
+  if (!supported) return;
+  if (rememberAccount.value) {
+    const r = await saveAccount(name, pwd);
+    if (r === 'username-only') ElMessage.warning('已记住账号，但当前系统不支持安全保存密码，下次需重新输入密码');
+  } else if (savedAccounts.value.some((a) => a.username === name)) {
+    await removeSavedAccount(name);
+  }
+}
+
 async function submit() {
   if (!username.value.trim() || !password.value) {
     error.value = '请输入账号/用户名和密码';
@@ -27,6 +98,8 @@ async function submit() {
   error.value = '';
   try {
     await auth.login(username.value.trim(), password.value);
+    // 只在登录成功后才保存，避免存下输错的密码；保存失败不影响登录
+    await persistAccount(username.value.trim(), password.value);
     await base.loadAll();
     password.value = '';
     const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/') ? route.query.redirect : '/';
@@ -56,7 +129,42 @@ async function submit() {
           </div>
           <el-form class="login-form" @submit.prevent="submit">
             <el-form-item>
+              <!-- 桌面端：账号框带「已保存账号」下拉，选中后密码自动填入 -->
+              <el-autocomplete
+                v-if="supported"
+                v-model="username"
+                :fetch-suggestions="queryAccounts"
+                :trigger-on-focus="true"
+                :debounce="0"
+                :fit-input-width="true"
+                value-key="username"
+                placeholder="账号/用户名"
+                size="large"
+                autocomplete="off"
+                :prefix-icon="User"
+                popper-class="account-select-popper"
+                class="account-autocomplete"
+                @focus="onAccountFocus"
+                @input="onAccountInput"
+                @select="onSelectAccount"
+                @keyup.enter="submit"
+              >
+                <template #default="{ item }">
+                  <div class="account-option">
+                    <span class="account-name">{{ item.username }}</span>
+                    <el-icon
+                      class="account-remove"
+                      title="删除该账号保存的密码"
+                      @click.stop.prevent="removeAccount(item)"
+                      @mousedown.stop.prevent
+                    >
+                      <Close />
+                    </el-icon>
+                  </div>
+                </template>
+              </el-autocomplete>
               <el-input
+                v-else
                 v-model="username"
                 placeholder="账号/用户名"
                 size="large"
@@ -78,6 +186,9 @@ async function submit() {
                 @keyup.enter="submit"
               />
             </el-form-item>
+            <div v-if="supported" class="remember-row">
+              <el-checkbox v-model="rememberAccount">记住账号密码</el-checkbox>
+            </div>
             <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" class="login-error" />
             <el-button type="primary" size="large" class="login-btn" :loading="loading" @click="submit">登 录</el-button>
           </el-form>
@@ -204,6 +315,13 @@ async function submit() {
 .login-error {
   margin-bottom: 18px;
 }
+.account-autocomplete {
+  width: 100%;
+}
+.remember-row {
+  margin: -8px 0 14px;
+}
+
 .login-btn {
   width: 100%;
   height: 48px;
@@ -219,5 +337,27 @@ async function submit() {
   .form-side {
     padding: 36px 28px 32px;
   }
+}
+</style>
+
+<!-- 下拉弹层挂在 body 下，scoped 样式够不到，这里用全局样式（限定在 popper-class 内） -->
+<style>
+.account-select-popper .account-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.account-select-popper .account-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.account-select-popper .account-remove {
+  flex: none;
+  margin-left: 8px;
+  color: #909399;
+  cursor: pointer;
+}
+.account-select-popper .account-remove:hover {
+  color: #f56c6c;
 }
 </style>

@@ -18,6 +18,11 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# 「记住账号」：密码用 Windows DPAPI 加密后存本机（只有当前 Windows 用户能解开），不入库、不上传。
+# windows-sys 已在依赖树里（tauri 间接依赖），这里只是显式声明要用到的模块，不新增下载。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory"] }
+
 [features]
 # 发布构建：把前端静态资源内嵌进 exe，并改用自定义协议加载（而不是 devUrl）。
 # `tauri dev` 用 --no-default-features 关闭它；`tauri build` 与直接 `cargo build --release` 都会启用。

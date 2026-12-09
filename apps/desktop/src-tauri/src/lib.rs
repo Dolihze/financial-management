@@ -2,6 +2,8 @@
 //!
 //! 桌面端是纯客户端，通过 HTTPS 连接远程服务器，不再随包启动本地后端（原 sidecar、Job Object、
 //! 随机端口、后端日志均已移除）。开发时 `npm run dev` 仍在本机起后端，前端按开发地址连接。
+mod credentials;
+
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri_plugin_dialog::DialogExt;
 /// 不允许直接启动的可执行/脚本类扩展名：附件是用户上传的任意文件，不能因为「用系统程序打开」而被直接运行。
@@ -184,7 +186,14 @@ const SHOW_WINDOW_FALLBACK: Duration = Duration::from_secs(8);
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![open_attachment, save_attachment, show_main_window])
+        .invoke_handler(tauri::generate_handler![
+            open_attachment,
+            save_attachment,
+            show_main_window,
+            credentials::credentials_list,
+            credentials::credentials_save,
+            credentials::credentials_remove
+        ])
         .setup(|app| {
             use tauri::Manager;
             if let Some(window) = app.get_webview_window("main") {

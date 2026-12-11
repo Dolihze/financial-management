@@ -6,6 +6,8 @@
  *   npm run seed -w @fm/server -- --reset      # 清空演示库后重新生成
  *   npm run seed -w @fm/server -- --count=3000 --months=24 --seed=7
  *   默认：50 条流水（含固定月度支出）、时间跨度 3 个月
+ *   另外固定生成「项目管理」演示数据：地市字典、甘肃电信 4 个批次 / 安徽铁通 3 个批次、合同、项目
+ *   （含已入账、已存档批次与未结算项目），项目入账产生的流水会计入上面的流水总数之外。
  *
  * 预览演示库（会在演示库为空时自动调用本脚本）：
  *   npm run dev:demo
@@ -19,13 +21,17 @@
  *   生产库（任何非 127.0.0.1 的主机）一律拒绝。
  */
 import pg from 'pg';
-import type { ActiveAccountType, CreateTransactionInput } from '@fm/shared';
+import type { ActiveAccountType, CreateTransactionInput, ProjectArea } from '@fm/shared';
 import { getDemoDatabaseUrl } from '../src/config';
 import { openDatabase, redactUrl } from '../src/db/database';
 import { assertSafeSeedTarget } from './seedGuard';
 import { AccountService } from '../src/services/accountService';
+import { BatchService } from '../src/services/batchService';
 import { CategoryService } from '../src/services/categoryService';
+import { ContractService } from '../src/services/contractService';
 import { CounterpartyService } from '../src/services/counterpartyService';
+import { ProjectService } from '../src/services/projectService';
+import { RegionService } from '../src/services/regionService';
 import { TransactionService } from '../src/services/transactionService';
 import type { Actor } from '../src/auth/actor';
 
@@ -344,6 +350,9 @@ async function main() {
     for (const p of ensured) await txs.insertWithinTx(tx, actor, p);
   });
 
+  // 4b) 项目管理：独立的随机数发生器，不影响上面流水的随机序列（同种子下流水与以前完全一致）
+  const proj = await seedProjects(db, actor, makeRng(opt.seed + 1), { main: A('招商银行基本户'), secondary: A('工商银行一般户') }, today);
+
   // 5) 归档一个零余额的旧账户，演示"归档"（不影响总览）
   const old = await accounts.create(actor, { name: '原中国银行账户（已销户）', type: 'bank', bankName: '中国银行杭州分行', accountNo: '368900000099001122', openingBalance: 0, note: '2024 年销户' });
   await accounts.archive(actor, old.id, old.version);
@@ -352,7 +361,8 @@ async function main() {
   const list = await accounts.list();
   const all = await txs.list({ limit: 1 });
   console.log(`\n演示库: ${redactUrl(dbUrl)}`);
-  console.log(`种子=${opt.seed}  时间跨度=${opt.months} 个月  流水=${all.total} 笔\n`);
+  console.log(`种子=${opt.seed}  时间跨度=${opt.months} 个月  流水=${all.total} 笔（含项目入账 ${proj.postings} 笔）`);
+  console.log(`项目管理：批次 ${proj.batches} 个、合同 ${proj.contracts} 个、项目 ${proj.projects} 个（其中未结算 ${proj.unsettled} 个）\n`);
   console.log('账户余额：');
   for (const a of list) console.log(`  ${a.name.padEnd(14, '　')} ${(a.balance / 100).toFixed(2).padStart(14)} 元`);
   const total = list.reduce((s, a) => s + a.balance, 0);
@@ -363,6 +373,190 @@ async function main() {
   console.log('  npm run dev:demo');
 
   await db.close();
+}
+
+// ---------------------------------------------------------------------------
+// 项目管理演示数据：地市字典 → 批次 → 合同 → 项目（含入账与存档）
+// ---------------------------------------------------------------------------
+const REGIONS: Record<ProjectArea, string[]> = {
+  甘肃电信: ['兰州', '天水', '白银', '酒泉', '张掖', '平凉', '庆阳', '定西'],
+  安徽铁通: ['合肥', '芜湖', '蚌埠', '安庆', '黄山', '阜阳']
+};
+
+const PROJECT_KINDS = ['光缆线路改造', '基站配套建设', '机房动力升级', '宽带接入扩容', '传输网优化', '管道修复', '智慧园区弱电', '数据中心布线', '5G 室分覆盖', '铁塔共享改造'];
+
+interface ProjectPlan {
+  name: string;
+  region: string;
+  /** 合同价（分） */
+  price: number;
+  qxReceived: number;
+  qxSubcontractFee: number;
+  chenPei: number;
+  qxProfit: number;
+}
+
+/** 入账进度：每个项目走到哪一步（甘肃电信三步，安徽铁通只有第一步） */
+type Progress = 'none' | 'received' | 'paidDown' | 'all';
+
+/**
+ * 生成一个项目的金额（整数分）：企信实收 = 合同价的 85% ~ 100%，下家 / 陈沛为合同价的一部分，
+ * 利润 = 实收 − 下家 − 陈沛。全部在「元」上取整后再 ×100，避免浮点分。
+ */
+function planProject(r: ReturnType<typeof makeRng>, area: ProjectArea, used: Set<string>): ProjectPlan {
+  const region = r.pick(REGIONS[area]);
+  let name = '';
+  do {
+    name = `${area === '甘肃电信' ? '甘肃' : '安徽'}${region}${r.pick(PROJECT_KINDS)}${r.int(1, 9)}期`;
+  } while (used.has(name));
+  used.add(name);
+  const priceYuan = r.int(20, 300) * 1_000; // 2 万 ~ 30 万，整千元
+  const receivedYuan = Math.round((priceYuan * r.int(85, 100)) / 100 / 100) * 100;
+  const subYuan = area === '甘肃电信' ? Math.round((priceYuan * r.int(35, 55)) / 100 / 100) * 100 : 0;
+  const chenYuan = area === '甘肃电信' ? Math.round((priceYuan * r.int(3, 8)) / 100 / 100) * 100 : 0;
+  return {
+    name,
+    region,
+    price: priceYuan * 100,
+    qxReceived: receivedYuan * 100,
+    qxSubcontractFee: subYuan * 100,
+    chenPei: chenYuan * 100,
+    qxProfit: (receivedYuan - subYuan - chenYuan) * 100
+  };
+}
+
+async function seedProjects(
+  db: Awaited<ReturnType<typeof openDatabase>>,
+  actor: Actor,
+  r: ReturnType<typeof makeRng>,
+  accountIds: { main: string; secondary: string },
+  today: Date
+): Promise<{ batches: number; contracts: number; projects: number; unsettled: number; postings: number }> {
+  const regions = new RegionService(db);
+  const batches = new BatchService(db);
+  const contracts = new ContractService(db);
+  const projects = new ProjectService(db);
+  const counterparties = new CounterpartyService(db);
+
+  // 地市字典
+  for (const area of Object.keys(REGIONS) as ProjectArea[]) {
+    for (const name of REGIONS[area]) await regions.create(actor, { area, name });
+  }
+
+  // 支付下家的往来单位：除内置的博越 / 锐辰 / 王荣霞外，再补两个下家
+  const subs = ['博越', '锐辰', '王荣霞'];
+  const known = new Map((await counterparties.list()).map((c) => [c.name, c.id] as const));
+  for (const name of ['华信通信工程', '安泰线路工程']) {
+    if (!known.has(name)) known.set(name, (await counterparties.create(actor, { name })).id);
+    subs.push(name);
+  }
+  const subId = (name: string) => known.get(name)!;
+
+  const used = new Set<string>();
+  let postings = 0;
+  const stat = { batches: 0, contracts: 0, projects: 0, unsettled: 0 };
+  const daysAgo = (n: number) => fmt(addDays(today, -n));
+
+  /**
+   * 建一个批次：每个合同 1~3 个项目；progress 决定每个合同下项目走到哪一步入账。
+   * 入账通过 ProjectService.update 的「否 → 是」切换完成（生成流水 + 关联 + 审计），与真实操作一致。
+   */
+  async function buildBatch(
+    area: ProjectArea,
+    batchNo: number,
+    note: string,
+    contractNos: string[],
+    progressOf: (contractIdx: number) => Progress,
+    postedDaysAgo: number
+  ): Promise<string> {
+    const batch = await batches.create(actor, { area, batchNo, note });
+    stat.batches += 1;
+    for (let ci = 0; ci < contractNos.length; ci++) {
+      const plans = Array.from({ length: r.int(1, 3) }, () => planProject(r, area, used));
+      // 先建未结算项目，再归入合同
+      const created = [];
+      for (const p of plans) {
+        created.push(
+          await projects.create(actor, {
+            area, region: p.region, name: p.name, contractPrice: p.price,
+            qxReceived: p.qxReceived, qxSubcontractFee: p.qxSubcontractFee, chenPei: p.chenPei, qxProfit: p.qxProfit
+          })
+        );
+      }
+      await contracts.create(actor, {
+        batchId: batch.id,
+        contractNo: contractNos[ci]!,
+        note: ci === 0 ? '框架合同' : '',
+        projects: created.map((p) => ({ projectId: p.id, contractPrice: p.contractPrice }))
+      });
+      stat.contracts += 1;
+      stat.projects += created.length;
+
+      const progress = progressOf(ci);
+      if (progress === 'none') continue;
+      for (const c of created) {
+        const cur = await projects.get(c.id);
+        const wantDown = area === '甘肃电信' && (progress === 'paidDown' || progress === 'all');
+        const wantChen = area === '甘肃电信' && progress === 'all';
+        const date = daysAgo(postedDaysAgo + r.int(0, 20));
+        const postingsInput: NonNullable<Parameters<ProjectService['update']>[2]['postings']> = {
+          qx_received: { accountId: accountIds.main, date }
+        };
+        if (wantDown) postingsInput.paid_subcontractor = { accountId: accountIds.main, date, counterpartyId: subId(r.pick(subs)) };
+        if (wantChen) postingsInput.paid_chen_pei = { accountId: accountIds.secondary, date };
+        await projects.update(actor, c.id, {
+          version: cur.version,
+          region: cur.region,
+          name: cur.name,
+          contractPrice: cur.contractPrice,
+          qxReceived: cur.qxReceived,
+          qxSubcontractFee: cur.qxSubcontractFee,
+          chenPei: cur.chenPei,
+          qxProfit: cur.qxProfit,
+          shPaid: true,
+          paidSubcontractor: wantDown,
+          paidChenPei: wantChen,
+          postings: postingsInput
+        });
+        postings += 1 + Number(wantDown) + Number(wantChen);
+      }
+    }
+    return batch.id;
+  }
+
+  // 甘肃电信：第 1 批全部走完并存档；第 2 批部分入账；第 3 批只归入合同（未入账）；第 4 批为空批次
+  const sealed1 = await buildBatch('甘肃电信', 1, '2025 年首批结算，已全部收付完毕', ['GS-2025-001', 'GS-2025-002', 'GS-2025-003'], () => 'all', 150);
+  await buildBatch('甘肃电信', 2, '', ['GS-2025-004', 'GS-2025-005', 'GS-2025-006', 'GS-2025-007'], (i) => (['all', 'paidDown', 'received', 'none'] as const)[i]!, 80);
+  await buildBatch('甘肃电信', 3, '进行中，待企信收款', ['GS-2026-001', 'GS-2026-002'], (i) => (i === 0 ? 'received' : 'none'), 30);
+  await batches.create(actor, { area: '甘肃电信', batchNo: 4, note: '预留批次' });
+  stat.batches += 1;
+
+  // 安徽铁通：按年份分批，只有「企信收到钱」一步；2023 年全部走完并存档
+  const sealed2 = await buildBatch('安徽铁通', 2023, '2023 年度结算', ['AH-2023-001', 'AH-2023-002'], () => 'received', 200);
+  await buildBatch('安徽铁通', 2024, '', ['AH-2024-001', 'AH-2024-002', 'AH-2024-003'], (i) => (i === 0 ? 'received' : 'none'), 60);
+  await buildBatch('安徽铁通', 2025, '', ['AH-2025-001'], () => 'none', 20);
+
+  // 存档两个已走完流程的批次（演示「存档」页）
+  for (const id of [sealed1, sealed2]) {
+    const b = await batches.get(id);
+    await batches.seal(actor, [{ id, version: b.version }]);
+  }
+
+  // 未结算项目（未归入合同）：两个区域各若干个，演示「未结算项目」页与加入合同
+  for (const [area, n] of [['甘肃电信', 6], ['安徽铁通', 4]] as const) {
+    for (let i = 0; i < n; i++) {
+      const p = planProject(r, area, used);
+      await projects.create(actor, {
+        area, region: p.region, name: p.name, contractPrice: p.price,
+        qxReceived: p.qxReceived, qxSubcontractFee: p.qxSubcontractFee, chenPei: p.chenPei, qxProfit: p.qxProfit,
+        note: i % 3 === 0 ? '待签合同' : undefined
+      });
+      stat.projects += 1;
+      stat.unsettled += 1;
+    }
+  }
+
+  return { ...stat, postings };
 }
 
 /** 目标库（不是表）不存在时创建它：连到同一实例的 postgres 维护库去 CREATE DATABASE */
